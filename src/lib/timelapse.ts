@@ -1,8 +1,7 @@
 import { GIFEncoder, applyPalette, quantize } from 'gifenc'
 import { shapeOutline } from './sprites.ts'
 import { drawAddress } from './share.ts'
-import type { PuzzleGeometry, Units } from './geometry.ts'
-import type { Snapshot } from '../../shared/protocol.ts'
+import type { PuzzleGeometry } from './geometry.ts'
 
 // A timelapse of a jigsaw being put together, as a looping GIF: one frame each time its biggest group
 // grew (saved by the server, see snapshot() in server/table.ts), the group cut out of the picture on
@@ -13,36 +12,12 @@ const SIZE = 600
 // Room round the picture, for the shadow.
 const PAD = 16
 const BACKGROUND = '#f2f1ee'
-// At most this many frames, so a big jigsaw doesn't run for minutes.
-const MAX_FRAMES = 140
 // The whole timelapse lasts about this long (ms), with each frame shown between these.
 const LENGTH = 8000
 const MIN_DELAY = 40
 const MAX_DELAY = 250
 // The finished picture stays this long before it starts again.
 const HOLD = 2500
-
-// The snapshots as lists of cells, dropping any at the start that are a single piece (the cells of
-// a long piece start out together, so its group can be the biggest before anything was joined).
-export function framesFor(snapshots: Pick<Snapshot, 'pieces'>[], unit: Units): number[][] {
-  const frames = snapshots.map(({ pieces }) => {
-    const bits = Uint8Array.from(atob(pieces), (c) => c.charCodeAt(0))
-    const cells: number[] = []
-    for (let i = 0; i < bits.length * 8; i++) if (bits[i >> 3] & (1 << (i & 7))) cells.push(i)
-    return cells
-  })
-  const single = (cells: number[]) => cells.length < 2 || (!!unit && cells.every((i) => unit[i] === unit[cells[0]]))
-  while (frames.length && single(frames[0])) frames.shift()
-  return frames
-}
-
-// Keeps at most MAX_FRAMES, evenly spread, always with the last.
-function thin(frames: number[][]) {
-  if (frames.length <= MAX_FRAMES) return frames
-  const out: number[][] = []
-  for (let k = 0; k < MAX_FRAMES; k++) out.push(frames[Math.round((k * (frames.length - 1)) / (MAX_FRAMES - 1))])
-  return out
-}
 
 // Resolves with the GIF as a Blob. room: { width, height }; geo: from buildPuzzle(); image: the
 // picture (an image or canvas); frames: from framesFor(). Yields now and then so the page stays
@@ -55,7 +30,6 @@ interface TimelapseOptions {
   stopped?: () => boolean
 }
 export async function renderTimelapse({ room, geo, image, frames, stopped = () => false }: TimelapseOptions): Promise<Blob | null> {
-  frames = thin(frames)
   const k = (SIZE - 2 * PAD) / Math.max(room.width, room.height)
   const W = Math.round(room.width * k) + 2 * PAD
   const H = Math.round(room.height * k) + 2 * PAD
@@ -83,7 +57,7 @@ export async function renderTimelapse({ room, geo, image, frames, stopped = () =
     let kept = 0
     if (grown) for (const i of cells) kept += grownCells[i]
     const grows = !!grown && kept === grownCount
-    const shape = grows && grown ? new Path2D(grown) : new Path2D()
+    const shape = grows && grown ? grown : new Path2D()
     if (!grows) grownCells.fill(0)
     for (const i of cells) {
       if (grownCells[i]) continue

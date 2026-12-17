@@ -1,5 +1,6 @@
 // What lies on a room's table (pieces, notes and their reactions and replies, reference images and
 // trays), how pages change it over the room socket, and the timelapse of the biggest group.
+import { sampleSnapshots } from '../shared/frames.ts'
 import { LIMITS, isNoteReaction } from '../shared/protocol.ts'
 import type { NoteReaction, NoteReply, NoteRow, PieceMove, PieceRow, RefRow, ScoreRow, ServerMessage, TrayRow } from '../shared/protocol.ts'
 import type { Db } from './db.ts'
@@ -67,9 +68,13 @@ type StoredTray = Omit<TrayRow, 'auto' | 'pieces'> & { auto: number }
 export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
   const q = {
     pieces: prepare<PieceRow>('SELECT idx AS i, x, y, r, g, by, tray AS t, tray_at AS ta FROM pieces WHERE room_id = ? ORDER BY idx'),
-    updatePiece: prepare<{ by: string | null }>(
-      'UPDATE pieces SET x = ?, y = ?, r = ?, g = ?, by = COALESCE(by, ?) WHERE room_id = ? AND idx = ? RETURNING by',
-    ),
+    // Save position and tray together. Older clients omit the tray (?6 = 0),
+    // while an explicit null removes the piece from its tray.
+    updatePiece: prepare<{ by: string | null; tray_at: number }>(`
+      UPDATE pieces SET x = ?1, y = ?2, r = ?3, g = ?4, by = COALESCE(by, ?5),
+        tray = CASE WHEN ?6 THEN ?7 ELSE tray END,
+        tray_at = CASE WHEN ?6 AND tray IS NOT ?7 THEN ?8 ELSE tray_at END
+      WHERE room_id = ?9 AND idx = ?10 RETURNING by, tray_at`),
     // For counting the connections a move makes, see saveMoves().
     groupCount: prepare<{ n: number }>('SELECT group_count AS n FROM rooms WHERE id = ?'),
     undoScore: prepare<{ n: number }>('UPDATE scores SET n = MAX(0, n + ?) WHERE room_id = ? AND player_id = ? RETURNING n'),
@@ -78,10 +83,6 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
       INSERT INTO scores (room_id, player_id, n) VALUES (?, ?, ?)
       ON CONFLICT (room_id, player_id) DO UPDATE SET n = n + excluded.n
       RETURNING n`),
-    // The tray a piece is in, and when it was put there: kept when the tray stays the same.
-    setPieceTray: prepare<{ tray_at: number }>(
-      'UPDATE pieces SET tray = ?1, tray_at = CASE WHEN tray IS ?1 THEN tray_at ELSE ?2 END WHERE room_id = ?3 AND idx = ?4 RETURNING tray_at',
-    ),
     trayPieces: prepare<{ idx: number }>('SELECT idx FROM pieces WHERE room_id = ? AND tray = ? ORDER BY tray_at, idx'),
     clearTray: prepare('UPDATE pieces SET tray = NULL WHERE room_id = ? AND tray = ?'),
     clearNoteTray: prepare('UPDATE notes SET tray = NULL WHERE room_id = ? AND tray = ?'),
@@ -116,7 +117,7 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
         num = excluded.num, auto = excluded.auto`),
     deleteTray: prepare('DELETE FROM trays WHERE room_id = ? AND id = ?'),
     // How many pieces a group has, for the timelapse (see snapshot()).
-    biggest: prepare<{ g: number }>('SELECT g FROM pieces WHERE room_id = ? GROUP BY g ORDER BY COUNT(*) DESC, g LIMIT 1'),
+    biggest: prepare<{ g: number; size: number }>('SELECT g, COUNT(*) AS size FROM pieces WHERE room_id = ? GROUP BY g ORDER BY size DESC, g LIMIT 1'),
     groupSize: prepare<{ size: number }>('SELECT COUNT(*) AS size FROM pieces WHERE room_id = ? AND g = ?'),
     groupCells: prepare<{ idx: number }>('SELECT idx FROM pieces WHERE room_id = ? AND g = ?'),
     lastSnapshot: prepare<{ size: number }>('SELECT size FROM snapshots WHERE room_id = ? ORDER BY t DESC, rowid DESC LIMIT 1'),
@@ -150,25 +151,24 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
   // The size of each room's last snapshot, so most moves don't have to read it back.
   const snapped = new Map<string, number>()
 
-  // Saves which pieces are in the room's biggest group when it has grown since the last snapshot,
-  // for the timelapse. Groups only grow, so the frames only ever add pieces, unless another group
-  // overtakes the biggest. groups: the groups the pieces just moved are in, the only ones that can
-  // have grown, so only they are counted rather than every piece of the jigsaw.
-  function snapshot(roomId: string, now: number, groups: Set<number>) {
+  // Usually only the groups touched by this move can have grown. When every
+  // group moved (e.g. sorting the whole table), count them in one query.
+  // Rooms that predate snapshots also need a first look at the whole table.
+  function snapshot(roomId: string, now: number, groups: Set<number>, count: number | undefined) {
+    let all = groups.size > 1 && groups.size === count
     if (!snapped.has(roomId)) {
       const last = q.lastSnapshot.get(roomId)?.size ?? 0
       snapped.set(roomId, last)
-      // A jigsaw without a snapshot yet (from before there were any) starts from its biggest group,
-      // whichever pieces moved: looked up this once.
-      const g = last ? undefined : q.biggest.get(roomId)?.g
-      if (g !== undefined) groups.add(g)
+      if (!last) all = true
     }
-    const big = { g: 0, size: 0 }
-    for (const g of groups) {
-      const size = q.groupSize.get(roomId, g)?.size ?? 0
-      if (size > big.size || (size === big.size && g < big.g)) Object.assign(big, { g, size })
+    let big = all ? q.biggest.get(roomId) : undefined
+    if (!all) {
+      for (const g of groups) {
+        const size = q.groupSize.get(roomId, g)?.size ?? 0
+        if (!big || size > big.size || (size === big.size && g < big.g)) big = { g, size }
+      }
     }
-    if (big.size < 2 || big.size <= snapped.get(roomId)!) return
+    if (!big || big.size < 2 || big.size <= snapped.get(roomId)!) return
     const cells = q.groupCells.all(roomId, big.g)
     let last = 0
     for (const { idx } of cells) if (idx > last) last = idx
@@ -205,21 +205,24 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
             typeof g !== 'number' || !Number.isInteger(g) || g < 0 || g >= LIMITS.pieces) continue
         seen.add(i)
         const p: PieceMove = { i, x, y, r, g }
+        const hasTray = b.t !== undefined
+        const tray = typeof b.t === 'string' && b.t ? b.t.slice(0, LIMITS.id) : null
         // A piece the jigsaw doesn't have is no move at all.
-        const saved = q.updatePiece.get(p.x, p.y, p.r, p.g, b.by === me ? me : null, roomId, p.i)
+        const saved = q.updatePiece.get(x, y, r, g, b.by === me ? me : null, +hasTray, tray, now, roomId, i)
         if (!saved) continue
         p.by = saved.by
-        // t: the tray it's in (null: none). Left out, as pages from before trays send, it stays as it was.
-        if (b.t !== undefined) {
-          p.t = typeof b.t === 'string' && b.t ? b.t.slice(0, LIMITS.id) : null
-          p.ta = q.setPieceTray.get(p.t, now, roomId, p.i)?.tray_at ?? now
+        if (hasTray) {
+          p.t = tray
+          p.ta = saved.tray_at
         }
         out.push(p)
         groups.add(p.g)
       }
-      if (out.length) snapshot(roomId, now, groups)
-      if (before === undefined || !me) return
-      const made = before - q.groupCount.get(roomId)!.n
+      if (!out.length) return
+      const after = before === undefined ? undefined : q.groupCount.get(roomId)?.n
+      snapshot(roomId, now, groups, after)
+      if (before === undefined || after === undefined || !me) return
+      const made = before - after
       if (made > 0) total = q.addScore.get(roomId, me, made)?.n
       else if (undo && made < 0) total = q.undoScore.get(made, roomId, me)?.n
     })
@@ -383,7 +386,11 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
       }
     },
     // The timelapse: the biggest group each time it grew, its cells a base64 bitset.
-    snapshots: (roomId: string) => q.snapshots.all(roomId).map((s) => ({ t: s.t, size: s.size, pieces: Buffer.from(s.pieces).toString('base64') })),
+    snapshots: (roomId: string, gif = false) => {
+      const all = q.snapshots.all(roomId)
+      const frames = gif ? sampleSnapshots(all) : all
+      return frames.map(({ t, size, pieces }) => ({ t, size, pieces: Buffer.from(pieces.buffer, pieces.byteOffset, pieces.byteLength).toString('base64') }))
+    },
     forget: (roomId: string) => snapped.delete(roomId),
   }
 }

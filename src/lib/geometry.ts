@@ -229,10 +229,11 @@ function classic(r: Rng, len = 1): Point[] {
   cubic(out, p[0], p[1], p[2], p[3], 12)
   cubic(out, p[3], p[4], p[5], p[6], 18)
   cubic(out, p[6], p[7], p[8], p[9], 12)
-  return out.map(([x, v]): Point => {
-    const u = x / len
-    return [u, v + bow * Math.sin(Math.PI * u)]
-  })
+  for (const point of out) {
+    point[0] /= len
+    point[1] += bow * Math.sin(Math.PI * point[0])
+  }
+  return out
 }
 
 const profiles: Record<string, Profile> = {
@@ -438,7 +439,7 @@ export function buildPuzzle({ cols, rows, width, height, shape, seed, longPieces
   const profile = profiles[shape] || profiles.classic
   // Cells of one long piece meet along a straight line with nothing drawn on it.
   const unit = unitsFor({ cols, rows, seed, longPieces })
-  const inside = (a: number, b: number) => unit && unit[a] === unit[b]
+  const inside = (a: number, b: number) => !!unit && unit[a] === unit[b]
 
   // The corners of the grid. In warped shapes the inner ones move off it, and those on the border
   // move along it, from their own random numbers so the edges below come out as before.
@@ -453,72 +454,71 @@ export function buildPuzzle({ cols, rows, width, height, shape, seed, longPieces
       C[y].push([x * w + dx, y * h + dy])
     }
   }
-  // An edge from corner A to corner B along a profile, its tabs pushed out along normal (nx, ny).
-  // The profile gets the edge's length in units of the short side; most ignore it.
-  const edge = (A: Point, B: Point, nx: number, ny: number): Point[] => {
+  // Keep shared edges flat, in double precision until we subtract each cell's centre.
+  const edge = (A: Point, B: Point, horizontal: boolean, straight: boolean) => {
+    if (straight) return new Float64Array([A[0], A[1], B[0], B[1]])
     const sign = r() < 0.5 ? -1 : 1
     const ex = B[0] - A[0]
     const ey = B[1] - A[1]
-    return profile(r, Math.hypot(ex, ey) / S).map(([u, v]): Point => [A[0] + u * ex + v * S * sign * nx, A[1] + u * ey + v * S * sign * ny])
-  }
-  const dir = (A: Point, B: Point) => {
-    const l = Math.hypot(B[0] - A[0], B[1] - A[1])
-    return [(B[0] - A[0]) / l, (B[1] - A[1]) / l]
+    const length = Math.hypot(ex, ey)
+    const nx = (horizontal ? -ey : ey) / length
+    const ny = (horizontal ? ex : -ex) / length
+    const points = profile(r, length / S)
+    const coords = new Float64Array(points.length * 2)
+    for (let k = 0; k < points.length; k++) {
+      const [u, v] = points[k]
+      coords[2 * k] = A[0] + u * ex + v * S * sign * nx
+      coords[2 * k + 1] = A[1] + u * ey + v * S * sign * ny
+    }
+    return coords
   }
 
-  // Horizontal edges between row y-1 and y, vertical edges between col x-1 and x.
-  const H: Point[][][] = []
+  // The seed generates all horizontal edges before vertical ones. Each vertical
+  // edge can go straight into the two adjacent outlines as we walk the row.
+  const H: Float64Array[][] = []
   for (let y = 0; y <= rows; y++) {
     H.push([])
     for (let x = 0; x < cols; x++) {
-      const A = C[y][x]
-      const B = C[y][x + 1]
-      if (y === 0 || y === rows || inside((y - 1) * cols + x, y * cols + x)) H[y].push([A, B])
-      else {
-        const [dx, dy] = dir(A, B)
-        H[y].push(edge(A, B, -dy, dx))
-      }
-    }
-  }
-  const V: Point[][][] = []
-  for (let y = 0; y < rows; y++) {
-    V.push([])
-    for (let x = 0; x <= cols; x++) {
-      const A = C[y][x]
-      const B = C[y + 1][x]
-      if (x === 0 || x === cols || inside(y * cols + x - 1, y * cols + x)) V[y].push([A, B])
-      else {
-        const [dx, dy] = dir(A, B)
-        V[y].push(edge(A, B, dy, -dx))
-      }
+      const i = y * cols + x
+      H[y].push(edge(C[y][x], C[y][x + 1], true, y === 0 || y === rows || inside(i - cols, i)))
     }
   }
 
   const pieces: Piece[] = []
   for (let y = 0; y < rows; y++) {
+    let left = edge(C[y][0], C[y + 1][0], false, true)
     for (let x = 0; x < cols; x++) {
       const cx = x * w + w / 2
       const cy = y * h + h / 2
       const i = y * cols + x
-      const pts: number[] = []
+      const top = H[y][x]
+      const right = edge(C[y][x + 1], C[y + 1][x + 1], false, x + 1 === cols || inside(i, i + 1))
+      const bottom = H[y + 1][x]
+      // Skip the shared corner at the start of each side after the first.
+      const outline = new Float32Array(top.length + right.length + bottom.length + left.length - 6)
       const sides: number[] = []
-      const add = (edge: Point[], reverse: boolean) => {
-        sides.push(Math.max(0, pts.length / 2 - 1))
-        const e = reverse ? [...edge].reverse() : edge
-        for (let k = pts.length ? 1 : 0; k < e.length; k++) pts.push(e[k][0] - cx, e[k][1] - cy)
+      let at = 0
+      const add = (coords: Float64Array, reverse: boolean) => {
+        sides.push(Math.max(0, at / 2 - 1))
+        for (let k = at ? 2 : 0; k < coords.length; k += 2) {
+          const j = reverse ? coords.length - 2 - k : k
+          outline[at++] = coords[j] - cx
+          outline[at++] = coords[j + 1] - cy
+        }
       }
-      add(H[y][x], false)
-      add(V[y][x + 1], false)
-      add(H[y + 1][x], true)
-      add(V[y][x], true)
-      sides.push(pts.length / 2 - 1)
-      const piece: Piece = { i, col: x, row: y, cx, cy, outline: Float32Array.from(pts), sides }
+      add(top, false)
+      add(right, false)
+      add(bottom, true)
+      add(left, true)
+      left = right
+      sides.push(at / 2 - 1)
+      const piece: Piece = { i, col: x, row: y, cx, cy, outline, sides }
       if (unit) {
         const inner = [
-          y > 0 && inside(i, i - cols)!,
-          x < cols - 1 && inside(i, i + 1)!,
-          y < rows - 1 && inside(i, i + cols)!,
-          x > 0 && inside(i, i - 1)!,
+          y > 0 && inside(i, i - cols),
+          x < cols - 1 && inside(i, i + 1),
+          y < rows - 1 && inside(i, i + cols),
+          x > 0 && inside(i, i - 1),
         ]
         if (inner.some(Boolean)) piece.inner = inner
       }

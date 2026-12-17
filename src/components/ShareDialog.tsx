@@ -4,7 +4,8 @@ import type { Engine } from '../lib/engine.ts'
 import type { RankedPlayer } from './Players.tsx'
 import { api } from '../lib/api.ts'
 import { renderShare, saveFile, shareImage } from '../lib/share.ts'
-import { framesFor, renderTimelapse } from '../lib/timelapse.ts'
+import { framesFor } from '../../shared/frames.ts'
+import { renderTimelapse } from '../lib/timelapse.ts'
 
 // Sharing a finished jigsaw: a picture of it with the podium, to copy, or a GIF of it being put
 // together, to share or save. Both are made when the dialog opens, and shown before they're picked.
@@ -49,6 +50,7 @@ export default function ShareDialog({ engine, ranked, onClose, closing }: ShareD
     api
       .snapshots(engine.room.id)
       .then<Blob | null | 'none' | 'failed'>((list) => {
+        if (stop) return null
         const frames = framesFor(list, engine.unit)
         if (frames.length < 2) return 'none'
         return renderTimelapse({ room: engine.room, geo: engine.geo, image: engine.image, frames, stopped: () => stop })

@@ -49,7 +49,7 @@ function createApi(dbFile: string) {
     if (area === 'feedback' && req.method === 'POST' && !id) return feedback.route(req)
     if (area === 'rooms' && get && !action && id === 'home') return rooms.home(req)
     if (area === 'rooms' && get && !action && id === 'list') return rooms.list(req, query)
-    if (area === 'rooms') return id ? rooms.room(req, id, action) : rooms.rooms(req)
+    if (area === 'rooms') return id ? rooms.room(req, id, action, query) : rooms.rooms(req)
   }
 
   // One socket per open room, from api.ts in the page.

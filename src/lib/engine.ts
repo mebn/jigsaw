@@ -283,7 +283,6 @@ interface RemoteDrag {
 // Pieces another player carries, lifted with a shadow like ours.
 interface RemoteLift {
   ids: number[]
-  set: Set<number>
   value: number
   target: number
   tray: boolean
@@ -839,6 +838,7 @@ export class Engine {
     x: new Float64Array(0),
     y: new Float64Array(0),
     a: new Float64Array(0),
+    lifted: new Uint8Array(0),
     trayed: new Int32Array(0),
     up: new Int32Array(0),
     nTrayed: 0,
@@ -962,7 +962,7 @@ export class Engine {
     this.marks = new Map()
     // The player on each other client, as their cursor and marks say, so a player keeps one colour.
     this.players = new Map()
-    // Pieces other players carry are lifted with a shadow like ours: client -> { ids, set, value, target }.
+    // Pieces other players carry are lifted with a shadow like ours: client -> { ids, value, target }.
     this.rlift = new Map()
     for (const p of pieces) {
       this.x[p.i] = p.x
@@ -974,11 +974,10 @@ export class Engine {
       this.trayAt[p.i] = p.ta || 0
     }
     this.indexGroups()
-    const sizes = new Map()
-    for (let i = 0; i < n; i++) sizes.set(this.g[i], (sizes.get(this.g[i]) || 0) + 1)
-    this.order = Array.from({ length: n }, (_, i) => i).sort(
-      (a, b) => sizes.get(this.g[b]) - sizes.get(this.g[a]),
-    )
+    this.order = Array.from({ length: n }, (_, i) => i)
+    if (this.gm.size > 1 && this.gm.size < n) {
+      this.order.sort((a, b) => this.gm.get(this.g[b])!.size - this.gm.get(this.g[a])!.size)
+    }
 
     this.sprite = spriteFormat(this.geo, n)
     const { w, h } = this.geo
@@ -1282,8 +1281,8 @@ export class Engine {
     this.invalidateOverlay()
   }
 
-  // Only the camera (or what's drawn around the pieces) changed: the next frame draws the table
-  // again, with the pieces lying still where they were.
+  // The camera, outlines or carried objects changed. Draw again using the cached
+  // positions of the pieces lying on the table.
   invalidateView() {
     this.sceneDirty = true
     this.invalidateOverlay()
@@ -1772,7 +1771,7 @@ export class Engine {
     this.selNotes = notes
     if (before) this.recordSel(before)
     this.out.marks.call()
-    this.invalidate()
+    this.invalidateView()
   }
 
   get selCount() {
@@ -1880,7 +1879,7 @@ export class Engine {
     }
     if (notes.length) this.notes?.move(notes, null)
     this.out.carry.call()
-    this.invalidate()
+    this.invalidateView()
   }
 
   // Where the images, notes and trays being carried are now, for the others while it goes on.
@@ -2266,7 +2265,7 @@ export class Engine {
       if (Math.hypot(sx - d.sx0, sy - d.sy0) > CLICK_PX) d.moved = true
       this.updatePivot()
       this.out.live.call()
-      this.invalidate()
+      this.invalidateView()
       return
     }
     if (this.pinch && this.pointers.size === 2) {
@@ -2297,7 +2296,7 @@ export class Engine {
     if (tb && e.pointerId === tb.pointer) {
       tb.sx = sx
       tb.sy = sy
-      this.invalidate()
+      this.invalidateOverlay()
       return
     }
     if (this.marquee && e.pointerId === this.marquee.pointer) {
@@ -2401,7 +2400,7 @@ export class Engine {
     if (f?.pointer !== pointer) f = this.fingerUp = { pointer, sx, sy, value: 0 }
     f.sx = sx
     f.sy = sy
-    if (f.value < 1) this.invalidate()
+    if (f.value < 1) this.invalidateView()
     return this.toWorld(sx, sy - TOUCH_LIFT * f.value)
   }
 
@@ -2426,7 +2425,7 @@ export class Engine {
     const notes = new Set(m.baseNotes)
     for (const n of this.notes?.get() || []) if (inside(n.x + n.w / 2, n.y + n.h / 2)) notes.add(n.id)
     // Most moves change nothing but the box itself, which is cheap to draw.
-    if (sameSet(next, this.sel) && sameSet(refs, this.selRefs) && sameSet(notes, this.selNotes)) return this.invalidate()
+    if (sameSet(next, this.sel) && sameSet(refs, this.selRefs) && sameSet(notes, this.selNotes)) return this.invalidateOverlay()
     this.setSelection(next, refs, notes)
   }
 
@@ -2620,7 +2619,7 @@ export class Engine {
     if (hl?.key === this.hl?.key) return
     this.hl = hl
     this.out.marks.call()
-    this.invalidate()
+    this.invalidateView()
   }
 
   showTip(t: Tip | null) {
@@ -2753,7 +2752,7 @@ export class Engine {
     d.moved = true
     // Other players get the new offsets as a fresh grab that keeps the current turn.
     this.send({ type: 'grab', ids: d.ids, ox: d.ox.map(r2), oy: d.oy.map(r2), r0: d.r0, px: r2(d.px), py: r2(d.py), k: d.k })
-    this.invalidate()
+    this.invalidateView()
   }
 
   // G while holding several groups: pulls them together in a grid around the pointer, none overlapping.
@@ -2792,7 +2791,7 @@ export class Engine {
     d.spinning = true
     d.moved = true
     this.send({ type: 'grab', ids: d.ids, ox: d.ox.map(r2), oy: d.oy.map(r2), r0: d.r0, px: r2(d.px), py: r2(d.py), k: d.k })
-    this.invalidate()
+    this.invalidateView()
   }
 
   // Snaps each module on its own, then eases every piece the snap moved from where it was.
@@ -2801,7 +2800,8 @@ export class Engine {
     const y0 = this.y.slice()
     const g0 = this.g.slice()
     const changed = new Set<number>()
-    for (const m of mods) for (const j of this.snap(m)) changed.add(j)
+    const held = this.heldGroups()
+    for (const m of mods) for (const j of this.snap(m, undefined, held)) changed.add(j)
     for (const i of changed) {
       if (this.x[i] === x0[i] && this.y[i] === y0[i]) continue
       this.moving.set(i, [this.x[i], this.y[i]])
@@ -3343,11 +3343,12 @@ export class Engine {
     const g0 = this.g.slice()
     const changed = new Set<number>()
     const trayOf = this.trayMap()
-    const carried = new Set(d.ids)
+    const carried = d.set
+    const held = this.heldGroups()
     const onto: number[] = []
     for (const grp of this.modules(d.ids)) {
       const out: { onto?: number } = {}
-      for (const j of this.snap(grp, out)) changed.add(j)
+      for (const j of this.snap(grp, out, held)) changed.add(j)
       if (out.onto !== undefined && !carried.has(out.onto)) onto.push(out.onto)
     }
     this.joined(g0, changed, true)
@@ -3573,7 +3574,7 @@ export class Engine {
     let r = this.rsway.get(msg.client)
     if (!a) {
       if (r) r.ta = 0
-      this.invalidate()
+      this.invalidateView()
       return
     }
     if (typeof msg.px !== 'number' || typeof msg.py !== 'number' || !isFinite(msg.px) || !isFinite(msg.py)) return
@@ -3587,7 +3588,7 @@ export class Engine {
     r.py = msg.py
     r.pieces = !!msg.pieces
     r.objs = ids(msg.objs)
-    this.invalidate()
+    this.invalidateView()
   }
 
   // Eases other players' swings toward what they sent. Returns whether any is still moving.
@@ -3671,18 +3672,22 @@ export class Engine {
     ctx.translate(-t[0], -t[1])
   }
 
+  // A whole selection lands at once. Check who is holding pieces once per
+  // drop, even when thousands of loose groups need to snap independently.
+  heldGroups() {
+    const now = performance.now()
+    const held = new Set<number>()
+    for (const [i, t] of this.held) if (t > now) held.add(this.g[i])
+    return held
+  }
+
   // With out given, out.onto is set to the piece the group snapped onto, if any.
-  snap(ids: number[], out?: { onto?: number }) {
+  snap(ids: number[], out?: { onto?: number }, held = this.heldGroups()) {
     const { cols, rows } = this.room
     const { w, h, S } = this.geo
     const thr = S * 0.22
     const group = new Set(ids)
     const changed = new Set(ids)
-    // Groups someone else is carrying are moving under us: nothing snaps onto them.
-    const now = performance.now()
-    const held = new Set<number>()
-    for (const [i, t] of this.held) if (t > now) held.add(this.g[i])
-    const nbrs = (i: number) => neighbours(i, cols, rows).filter((q) => !held.has(this.g[q]))
     // Measured between where the pieces are going, so a group still easing into place (moved by
     // someone else a moment ago) is snapped onto where it ends up, not where it is passing through.
     const gap = (p: number, q: number) => {
@@ -3718,8 +3723,8 @@ export class Engine {
     // Snap the dropped group onto the closest matching neighbour.
     let best: { p: number; q: number; dx: number; dy: number; d: number } | null = null
     for (const p of ids) {
-      for (const q of nbrs(p)) {
-        if (group.has(q)) continue
+      for (const q of neighbours(p, cols, rows)) {
+        if (group.has(q) || held.has(this.g[q])) continue
         const m = gap(p, q)
         if (m && m.d < thr && (!best || m.d < best.d)) best = { p, q, ...m }
       }
@@ -3740,21 +3745,18 @@ export class Engine {
       { n: ids.length, dx: best.dx, dy: best.dy },
     ]
 
-    // Pull in any other groups that now line up with the merged one.
-    for (let found = true; found; ) {
-      found = false
-      for (const p of [...group]) {
-        for (const q of nbrs(p)) {
-          if (group.has(q)) continue
-          const m = gap(p, q)
-          if (!m || m.d >= thr) continue
-          const other = this.members(this.g[q])
-          shift(other, -m.dx, -m.dy)
-          for (const i of other) group.add(i)
-          credit(other)
-          parts.push({ n: other.length, dx: -m.dx, dy: -m.dy })
-          found = true
-        }
+    // Set iteration visits newly added pieces in insertion order. Each group
+    // moves only as it joins, so previously checked edges need no second pass.
+    for (const p of group) {
+      for (const q of neighbours(p, cols, rows)) {
+        if (group.has(q) || held.has(this.g[q])) continue
+        const m = gap(p, q)
+        if (!m || m.d >= thr) continue
+        const other = this.members(this.g[q])
+        shift(other, -m.dx, -m.dy)
+        for (const i of other) group.add(i)
+        credit(other)
+        parts.push({ n: other.length, dx: -m.dx, dy: -m.dy })
       }
     }
 
@@ -3993,8 +3995,9 @@ export class Engine {
         }
       }
       this.remote.set(msg.client, d)
-      this.rlift.set(msg.client, { ids: d.ids, set: new Set(d.ids), value: this.rlift.get(msg.client)?.value || 0, target: 1, tray: !!msg.tray })
+      this.rlift.set(msg.client, { ids: d.ids, value: this.rlift.get(msg.client)?.value || 0, target: 1, tray: !!msg.tray })
       this.toTop(new Set(d.ids))
+      this.posesDirty = true
       this.remoteLive(d, msg.px, msg.py, (msg.k ?? 0) | 0, now)
     } else if (msg.type === 'live') {
       const d = this.remote.get(msg.client)
@@ -4021,12 +4024,12 @@ export class Engine {
       if (m.sel.length || m.hl.length || m.refs.length || m.notes.length || m.tray) this.marks.set(msg.client, m)
       else this.marks.delete(msg.client)
       this.markNotes()
-      this.invalidate()
+      this.invalidateView()
     } else if (msg.type === 'cursor') {
       // A player's colour, learned here, is also the colour of their outlines on the table.
       const player = this.players.get(msg.client)
       this.learnPlayer(msg)
-      if (this.players.get(msg.client) !== player) this.invalidate()
+      if (this.players.get(msg.client) !== player) this.invalidateView()
       if (msg.hide) this.cursors.delete(msg.client)
       else if (isFinite(msg.x!) && isFinite(msg.y!)) {
         const c = this.cursors.get(msg.client)
@@ -4090,7 +4093,7 @@ export class Engine {
       if (d.k !== undefined && k !== d.k) this.turns.set(i, { self: true, a: (this.turns.get(i)?.a || 0) - (k - d.k) * Q })
     }
     d.k = k
-    this.invalidate()
+    this.invalidateView()
   }
 
   applyRemote(list: PieceMove[], turns?: unknown) {
@@ -4196,12 +4199,7 @@ export class Engine {
     const tol = S * LINE_TOL
     const now = performance.now()
     const busy = (i: number) => this.moving.has(i) || this.turns.has(i) || this.drag?.set.has(i) || this.held.get(i)! > now
-    const groups = new Map<number, number[]>()
-    for (let i = 0; i < this.n; i++) {
-      if (!this.toCheck.has(this.g[i])) continue
-      if (!groups.has(this.g[i])) groups.set(this.g[i], [])
-      groups.get(this.g[i])!.push(i)
-    }
+    const groups = [...this.toCheck]
     this.toCheck.clear()
     const later: number[] = []
     const fixed: number[] = []
@@ -4209,8 +4207,9 @@ export class Engine {
     // Pieces moved to the tray most of their group is in, and the trays that changed.
     const moved: number[] = []
     const trays = new Set<string | null>()
-    for (const [gid, list] of groups) {
-      if (list.length < 2) continue
+    for (const gid of groups) {
+      if ((this.gm.get(gid)?.size ?? 0) < 2) continue
+      const list = this.members(gid)
       if (list.some(busy)) {
         later.push(gid)
         continue
@@ -4355,7 +4354,7 @@ export class Engine {
       else Object.assign(cur, { x, y, w })
     } else this.refs.push(ref)
     this.seen('ref', ref.id, cur ? { ...cur, ...ref } : ref)
-    this.invalidate()
+    this.invalidateView()
   }
 
   setRefs(refs: Ref[]) {
@@ -4419,7 +4418,7 @@ export class Engine {
     if (this.guard && !this.guard()) return
     ref.opacity = Math.min(1, Math.max(LIMITS.minOpacity, opacity))
     this.saveRef(ref, live)
-    this.invalidate()
+    this.invalidateView()
   }
 
   // Trim: the next drag over the image picks the part of it that stays showing; Escape, or pressing
@@ -4576,7 +4575,7 @@ export class Engine {
       ref.y = d.ay + (d.sy * w * a) / 2
     }
     this.out.ref.call()
-    this.invalidate()
+    this.invalidateView()
   }
 
   // ---- trays ----------------------------------------------------------------
@@ -4684,7 +4683,7 @@ export class Engine {
     const u = this.lifts.get(k)
     if (u) Object.assign(u, { target: on ? 1 : 0, client })
     else if (on) this.lifts.set(k, { value: 0, target: 1, client })
-    this.invalidate()
+    this.invalidateView()
   }
 
   // How far it's lifted, 0 to 1.
@@ -4736,7 +4735,7 @@ export class Engine {
       if (!v || v.length !== to.length) return
       this.glides.set(k, { kind, id, v: v.slice(), to })
     }
-    this.invalidate()
+    this.invalidateView()
   }
 
   // Where a note easing into place is drawn now, if it is.
@@ -4786,11 +4785,14 @@ export class Engine {
       else again = true
     }
     for (const [k, u] of this.lifts) {
+      const wasUp = !!u.value
       u.value += (u.target - u.value) * ease(dt, u.target ? 55 : 70)
       if (Math.abs(u.target - u.value) < 0.005) {
         u.value = u.target
         if (!u.target) this.lifts.delete(k)
       } else again = true
+      // Crossing the table changes which layer contains the tray's pieces.
+      if (wasUp !== !!u.value && k.startsWith('tray:')) this.posesDirty = true
     }
     return again
   }
@@ -5299,7 +5301,10 @@ export class Engine {
       l.value += (l.target - l.value) * ease(dt, l.target ? 55 : 70)
       if (Math.abs(l.target - l.value) < 0.005) {
         l.value = l.target
-        if (!l.target) this.lift = null
+        if (!l.target) {
+          this.lift = null
+          this.posesDirty = true
+        }
       } else again = true
       if (this.drag?.touch && this.lift === l) {
         this.updatePivot()
@@ -5323,7 +5328,10 @@ export class Engine {
       rl.value += (rl.target - rl.value) * ease(dt, rl.target ? 55 : 70)
       if (Math.abs(rl.target - rl.value) < 0.005) {
         rl.value = rl.target
-        if (!rl.target) this.rlift.delete(id)
+        if (!rl.target) {
+          this.rlift.delete(id)
+          this.posesDirty = true
+        }
       } else again = true
     }
 
@@ -5360,6 +5368,7 @@ export class Engine {
       // A module's pieces share one turn; ease each turn once.
       const eased = new Set()
       for (const [i, t] of this.turns) {
+        if (!this.fr.lifted[i]) this.posesDirty = true
         if (!eased.has(t)) {
           eased.add(t)
           t.a -= t.a * f
@@ -5369,10 +5378,11 @@ export class Engine {
       again = true
     }
 
+    const moveEase = ease(dt, 40)
     for (const [i, [tx, ty]] of this.moving) {
-      const f = ease(dt, 40)
-      this.x[i] += (tx - this.x[i]) * f
-      this.y[i] += (ty - this.y[i]) * f
+      if (!this.fr.lifted[i]) this.posesDirty = true
+      this.x[i] += (tx - this.x[i]) * moveEase
+      this.y[i] += (ty - this.y[i]) * moveEase
       if (Math.abs(tx - this.x[i]) + Math.abs(ty - this.y[i]) < 0.05) {
         this.x[i] = tx
         this.y[i] = ty
@@ -5390,8 +5400,7 @@ export class Engine {
     }
 
     this.draw()
-    if (again) this.invalidate()
-    else if (view) this.invalidateView()
+    if (again || view) this.invalidateView()
     else if (over) this.invalidateOverlay()
   }
 
@@ -5415,8 +5424,7 @@ export class Engine {
     return moved
   }
 
-  // Whether pieces, trays or images are on the move, so where the pieces lie is worked out afresh
-  // every frame while they are.
+  // Whether the scene includes moving objects.
   inMotion() {
     const fu = this.fingerUp
     return (
@@ -5446,6 +5454,9 @@ export class Engine {
     const pv = this.panV
     const moved = this.viewsMoved()
     const scene = !!this.gpu && (moved || this.sceneDirty || this.posesDirty || !!this.camAnim || !!(pv && (pv[0] || pv[1])) || this.inMotion())
+    // The lower canvas holds only the background, references and stationary
+    // pieces. All panes must agree on whether to clear and repaint it.
+    const redrawTable = moved || this.posesDirty || this.refs.length > 0
     if (scene) {
       this.sceneDirty = false
       this.prepFrame()
@@ -5456,7 +5467,7 @@ export class Engine {
       this.usePane(k)
       const { cam, vw, vh } = this
       if (updateViews) for (const fn of this.views) fn(cam, this.panes[k], k)
-      if (scene) this.drawGpu({ ...cam, w: vw, h: vh }, k)
+      if (scene) this.drawGpu({ ...cam, w: vw, h: vh }, k, redrawTable)
       if (!this.split) {
         this.drawChrome(true)
         continue
@@ -5482,8 +5493,8 @@ export class Engine {
   // lying still on the table as instances in world units (gStill, see gpu.ts), where each piece
   // lying in a tray is drawn (see poseInto()), in table order in two lists (in a tray, in a lifted
   // tray), and what other players have marked. drawGpu() picks from these what its view shows.
-  // Where the pieces lie is only worked out again when they changed (see invalidate()) or are on the
-  // move; moving the camera alone leaves it be.
+  // Lifted pieces are drawn separately. Only picking up or landing changes their
+  // membership here, so moving them doesn't rebuild or upload the whole table.
   prepFrame() {
     const fr = this.fr
     const n = this.n
@@ -5491,6 +5502,7 @@ export class Engine {
       fr.x = new Float64Array(n)
       fr.y = new Float64Array(n)
       fr.a = new Float64Array(n)
+      fr.lifted = new Uint8Array(n)
       fr.trayed = new Int32Array(n)
       fr.up = new Int32Array(n)
       fr.dx = new Float64Array(n)
@@ -5502,14 +5514,11 @@ export class Engine {
     }
     fr.markedTrays = this.markedBy('tray')
     fr.markedRefs = this.markedBy('refs')
-    if (!this.posesDirty && !this.inMotion()) return
+    if (!this.posesDirty) return
     this.posesDirty = false
-    const lifted = this.lift?.set
-    const rlift = this.rlift
-    const rlifted = (i: number) => {
-      for (const rl of rlift.values()) if (rl.set.has(i)) return true
-      return false
-    }
+    fr.lifted.fill(0)
+    if (this.lift) for (const i of this.lift.ids) fr.lifted[i] = 1
+    for (const rl of this.rlift.values()) for (const i of rl.ids) fr.lifted[i] = 1
     // The pieces in a tray are tagged base, those in a lifted one base + 1.
     const base = (fr.stamp += 2)
     const tag = fr.tag
@@ -5522,7 +5531,7 @@ export class Engine {
     let trayed = 0
     let up = 0
     for (const i of this.order) {
-      if (lifted?.has(i) || (rlift.size && rlifted(i))) continue
+      if (fr.lifted[i]) continue
       this.poseInto(i)
       fr.x[i] = this.qx
       fr.y[i] = this.qy
@@ -5540,7 +5549,7 @@ export class Engine {
   // Builds a frame for the GPU (see gpu.ts) for view v, in device pixels: the trays and reference
   // images in view, the pieces lying on the table in table order (made in prepFrame()), those in
   // trays, the lifted pieces, and the selected and hovered pieces once more for their outlines.
-  drawGpu(v: View, pane: number) {
+  drawGpu(v: View, pane: number, redrawTable: boolean) {
     const { dpr } = this
     const z = v.z * dpr
     const sx = (wx: number) => ((wx - v.x) * v.z + v.w / 2) * dpr
@@ -5764,6 +5773,7 @@ export class Engine {
     for (const t of this.trays) lv = Math.max(lv, this.upOf('tray', t.id))
     this.gpu!.frame({
       dpr,
+      redrawTable,
       W: this.pw,
       H: this.ph,
       pane: this.split ? { x: this.panes[pane].dx, y: this.panes[pane].dy, clear: !pane } : undefined,

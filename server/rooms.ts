@@ -343,7 +343,7 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
   }
 
   // /api/rooms/:id[/image|thumb|preview|snapshots|join|time]
-  async function room(req: IncomingMessage, id: string, action: string | undefined): Promise<Reply> {
+  async function room(req: IncomingMessage, id: string, action: string | undefined, query?: URLSearchParams): Promise<Reply> {
     const room = q.room.get(id)
     if (!room) return fail(404, 'not found')
     const route = `${req.method} ${action ?? ''}`
@@ -374,7 +374,8 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
       const p = q.preview.get(id)
       return p ? { file: asBuffer(p.preview), type: 'image/jpeg' } : fail(404, 'not found')
     }
-    if (route === 'GET snapshots') return ok(table.snapshots(id))
+    // Long pieces need the page's cell map to identify the first connection.
+    if (route === 'GET snapshots') return ok(table.snapshots(id, query?.get('gif') === '1' && !room.longPieces))
     // A jigsaw made before link previews gets one from the first page to open it (see Room.tsx).
     // Read here, before the other posts, as it's bigger than they may be.
     // Only its maker may give it one (anyone logged in, for a jigsaw from before they had makers), so

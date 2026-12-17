@@ -1,5 +1,5 @@
-// How messages go over a room's socket: as protobuf, in binary frames, both ways. Used by src/,
-// server/ and cli/, so it must not touch the DOM or Node.
+// How messages go over a room's socket: as protobuf, in binary frames, both ways. Shared by the browser
+// and server, so it must not touch the DOM or Node.
 //
 // The messages are written and read here from SCHEMA by a small writer and reader of the protobuf wire
 // format, rather than by generated code: there's no build step, the types stay those of

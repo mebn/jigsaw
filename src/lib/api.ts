@@ -100,7 +100,7 @@ export const api = {
   player: (id: string, passphrase?: string | null) => request<PlayerProfile>(`/api/players/${encodeURIComponent(id)}`, { as: passphrase }),
   join: (id: string, passphrase: string) => post<{ ok: true }>(`/api/rooms/${id}/join`, { passphrase }),
   imageUrl: (id: string) => `/api/rooms/${id}/image`,
-  snapshots: (id: string) => request<Snapshot[]>(`/api/rooms/${id}/snapshots`),
+  snapshots: (id: string) => request<Snapshot[]>(`/api/rooms/${id}/snapshots?gif=1`),
   // The pictures go as files, the rest as JSON beside them, so a big picture isn't made into text.
   create: (room: NewRoom, pictures: NewRoomPictures) => {
     const form = new FormData()

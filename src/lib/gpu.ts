@@ -49,6 +49,7 @@ export interface GpuOutline {
 // What frame() draws (see there).
 interface GpuFrame {
   dpr: number
+  redrawTable: boolean
   W: number
   H: number
   cam: readonly number[]
@@ -204,6 +205,38 @@ export class RefInstances extends Instances {
 // Device pixels per lifted shadow texel and CSS pixels per resting shadow texel.
 const REST_K = 2
 const SHADOW_K = 3
+
+// Bound both blur passes by the lifted quads, expanded by the kernel radius
+// and a texel for linear filtering. Coordinates are local to the pane.
+export function shadowBounds(f: Pick<GpuFrame, 'sprite' | 'trays' | 'pieces'>, shade: GpuRange, reach: number, sw: number, sh: number) {
+  let x0 = Infinity
+  let y0 = Infinity
+  let x1 = -Infinity
+  let y1 = -Infinity
+  const include = (x: number, y: number, w: number, h: number) => {
+    x0 = Math.min(x0, x - w)
+    y0 = Math.min(y0, y - h)
+    x1 = Math.max(x1, x + w)
+    y1 = Math.max(y1, y + h)
+  }
+  const p = f.pieces.data
+  const [w, h] = f.sprite
+  for (let i = shade[0]; i < shade[0] + shade[1]; i++) {
+    const k = i * PIECE_FLOATS
+    include(p[k + 4], p[k + 5], (Math.abs(p[k]) * w + Math.abs(p[k + 2]) * h) / 2, (Math.abs(p[k + 1]) * w + Math.abs(p[k + 3]) * h) / 2)
+  }
+  const t = f.trays.data
+  for (let i = f.trays.down; i < f.trays.count; i++) {
+    const k = i * TRAY_FLOATS
+    const radius = Math.hypot(t[k + 2] - t[k], t[k + 3] - t[k + 1]) / 2 + 1
+    include((t[k] + t[k + 2]) / 2, (t[k + 1] + t[k + 3]) / 2, radius, radius)
+  }
+  const left = Math.max(0, Math.floor(x0 / SHADOW_K) - reach - 1)
+  const top = Math.max(0, Math.floor(y0 / SHADOW_K) - reach - 1)
+  const right = Math.min(sw, Math.ceil(x1 / SHADOW_K) + reach + 1)
+  const bottom = Math.min(sh, Math.ceil(y1 / SHADOW_K) + reach + 1)
+  return right > left && bottom > top ? [left, top, right - left, bottom - top] as const : null
+}
 
 const COMMON = /* wgsl */ `
 struct U {
@@ -1021,7 +1054,7 @@ class Gpu {
       pass.end()
       return mask.group
     }
-    const tableShadow = restMask(0, still, [0, f.still.count])
+    const tableShadow = f.redrawTable ? restMask(0, still, [0, f.still.count]) : undefined
     const trayShadow = restMask(1, pieces, seg.trayed)
     const upShadow = restMask(2, pieces, seg.trayedUp)
 
@@ -1036,6 +1069,7 @@ class Gpu {
       const ox = (1 + 7 * lift) * f.dpr
       const oy = (2 + 16 * lift) * f.dpr
       const reach = Math.min(48, Math.ceil(sigma * 3))
+      const bounds = shadowBounds(f, seg.lift, reach, sw, shh)
       d.queue.writeBuffer(this.post.blurX, 0, new Float32Array([1, 0, sigma, reach, sw, shh, 0, 0]))
       d.queue.writeBuffer(this.post.blurY, 0, new Float32Array([0, 1, sigma, reach, sw, shh, 0, 0]))
       d.queue.writeBuffer(this.post.shadow, 0, new Float32Array([...premul(color), ox + px, oy + py, sw * SHADOW_K, shh * SHADOW_K]))
@@ -1060,6 +1094,7 @@ class Gpu {
         [this.shA, this.gBlurY],
       ] as const) {
         pass = enc.beginRenderPass(target(tex))
+        if (bounds) pass.setScissorRect(...bounds)
         pass.setPipeline(this.pipes.blur)
         pass.setBindGroup(0, this.g0)
         pass.setBindGroup(1, group)
@@ -1071,33 +1106,49 @@ class Gpu {
     // Two layers, with the notes (page elements) over both: the table (background, images, the pieces
     // lying on it) under, and over them the trays, the pieces in them, the pieces being carried and
     // the outlines. Lifted trays go over the shadow, with the pieces in them.
-    let pass = enc.beginRenderPass({
-      colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: load, storeOp: 'store', clearValue: [0, 0, 0, 1] }],
-    })
     // Only this frame's part of the canvas.
-    const clip = () => {
+    const clip = (pass: GPURenderPassEncoder) => {
       if (!f.pane) return
       pass.setViewport(px, py, W, H, 0, 1)
       pass.setScissorRect(px, py, W, H)
     }
-    clip()
-    pass.setBindGroup(0, this.g0)
-    pass.setPipeline(this.pipes.bg)
-    pass.draw(3)
-    if (f.refs.count) {
-      pass.setPipeline(this.pipes.ref)
-      pass.setBindGroup(1, this.gRef)
-      pass.setVertexBuffer(0, refs)
-      pass.draw(6, f.refs.count)
-    }
-    const restShadow = (group: GPUBindGroup) => {
+    const restShadow = (pass: GPURenderPassEncoder, group: GPUBindGroup) => {
       pass.setPipeline(this.pipes.restShadow)
       pass.setBindGroup(1, group)
       pass.draw(3)
     }
+    // Leave the previous canvas texture presented when only the top changes.
+    if (f.redrawTable) {
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: load, storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+      })
+      clip(pass)
+      pass.setBindGroup(0, this.g0)
+      pass.setPipeline(this.pipes.bg)
+      pass.draw(3)
+      if (f.refs.count) {
+        pass.setPipeline(this.pipes.ref)
+        pass.setBindGroup(1, this.gRef)
+        pass.setVertexBuffer(0, refs)
+        pass.draw(6, f.refs.count)
+      }
+      if (tableShadow) {
+        restShadow(pass, tableShadow)
+        pass.setPipeline(this.pipes.pieceWorld)
+        pass.setBindGroup(1, this.gAtlas)
+        pass.setVertexBuffer(0, still)
+        pass.draw(6, f.still.count)
+      }
+      pass.end()
+    }
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: this.ctxTop.getCurrentTexture().createView(), loadOp: load, storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+    })
+    clip(pass)
+    pass.setBindGroup(0, this.g0)
     const piecesOf = (range: GpuRange, shadow?: GPUBindGroup) => {
       if (!range[1]) return
-      if (shadow) restShadow(shadow)
+      if (shadow) restShadow(pass, shadow)
       pass.setPipeline(this.pipes.piece)
       pass.setBindGroup(1, this.gAtlas)
       pass.setVertexBuffer(0, pieces)
@@ -1117,19 +1168,6 @@ class Gpu {
       pass.draw(3)
       pass.setScissorRect(px, py, W, H)
     }
-    if (tableShadow) {
-      restShadow(tableShadow)
-      pass.setBindGroup(1, this.gAtlas)
-      pass.setVertexBuffer(0, still)
-      pass.setPipeline(this.pipes.pieceWorld)
-      pass.draw(6, f.still.count)
-    }
-    pass.end()
-    pass = enc.beginRenderPass({
-      colorAttachments: [{ view: this.ctxTop.getCurrentTexture().createView(), loadOp: load, storeOp: 'store', clearValue: [0, 0, 0, 0] }],
-    })
-    clip()
-    pass.setBindGroup(0, this.g0)
     if (f.trays.down) {
       pass.setPipeline(this.pipes.tray)
       pass.setVertexBuffer(0, trays)

@@ -28,7 +28,7 @@ export function createHub({ prepare }: Db) {
   // The message is made once (and compressed once), for every socket it goes to.
   function broadcast(roomId: string, msg: ServerMessage, except?: RoomSocket) {
     const set = rooms.get(roomId)
-    if (!set?.size) return
+    if (!set?.size || (set.size === 1 && except && set.has(except))) return
     const m = made(msg)
     if (m) for (const ws of set) if (ws !== except) ws.sendMessage(m)
   }
