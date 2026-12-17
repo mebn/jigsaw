@@ -3,10 +3,8 @@
 //
 // - the table,
 // - trays (rounded boxes) and reference images,
-// - the pieces, one instance each, from their sprites in two texture atlases laid out alike (texture
-//   arrays of pages, every sprite in its own cell, with its smaller copies in the mip levels): the
-//   picture around each piece, and its shape, which cuts the piece out with a sharp edge at any zoom
-//   (see sprites.ts),
+// - the pieces, one instance each. They and the references sample the same full-resolution picture.
+//   An atlas of shapes cuts each piece out with a sharp edge at any zoom (see sprites.ts),
 // - the selection and hover outlines: the pieces' silhouettes go into a mask, which is grown by the
 //   outline's width and has the silhouettes, grown a little, cut back out,
 // - the drop shadow of lifted pieces: their silhouettes at a third of the resolution, blurred.
@@ -16,14 +14,14 @@
 // change, and the shader puts them on the screen with the camera.
 
 import { SDF_R } from './sprites.ts'
-import type { PuzzleGeometry } from './geometry.ts'
+import type { PuzzleGeometry, PuzzleSpec } from './geometry.ts'
 import { createShapePipelines, drawShapes } from './spriteBuilder.ts'
 import type { CellLayout, ShapePipelines } from './spriteBuilder.ts'
 
-// The atlases' layout (see Gpu): how many sprites (cells), their size in pixels (spw, sph), and how
-// many mip levels each comes with (the sprite and its halved copies).
-interface GpuAtlasLayout {
-  cells: number
+interface GpuOptions {
+  image: HTMLImageElement
+  room: Pick<PuzzleSpec, 'width' | 'height' | 'cols' | 'rows'>
+  // Shape sprite size in pixels and number of mip levels.
   spw: number
   sph: number
   levels: number
@@ -89,7 +87,6 @@ type PipeName =
   | 'blur'
   | 'shadow'
   | 'outline'
-  | 'picture'
   | 'halveColor'
 // Another player's outline's mask, settings and bind group (see extraMask()).
 interface ExtraMask {
@@ -216,6 +213,8 @@ struct U {
   // The screen's top left corner on the canvas (device pixels; not 0 for most panes of a split
   // screen), and the size of the screen sized textures (the mask), which hold it from their corner.
   pane: vec4f,
+  // Picture size in world units, columns and rows.
+  picture: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
@@ -329,7 +328,7 @@ const PIECE = /* wgsl */ `
 // How far a piece's shape's distance reaches either side of its outline, in sprite pixels (see
 // SDF_R in sprites.ts).
 const SDF_R = ${SDF_R}.0;
-@group(1) @binding(0) var atlas: texture_2d_array<f32>;
+@group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var shapes: texture_2d_array<f32>;
 // Each piece's four corners, two vec4s each: the corner in sprite pixels and the outward normal of
 // the side coming into it, then the outward normal of the side leaving it and 1 when the corner is
@@ -341,6 +340,7 @@ struct O {
   @location(1) @interpolate(flat) layer: u32,
   @location(2) sp: vec2f,
   @location(3) @interpolate(flat) cell: u32,
+  @location(4) pictureUV: vec2f,
 }
 // A corner of the piece in atlas cell, its turn and scale m and middle pos in device pixels.
 fn piece(vi: u32, m: vec4f, pos: vec2f, cell: u32) -> O {
@@ -355,6 +355,10 @@ fn piece(vi: u32, m: vec4f, pos: vec2f, cell: u32) -> O {
   o.layer = cell / perPage;
   o.sp = c * u.s2.xy;
   o.cell = cell;
+  // The unturned offset from the grid cell's centre also maps tabs into neighbouring cells.
+  let cols = u32(u.picture.z);
+  let grid = vec2f(f32(cell % cols), f32(cell / cols));
+  o.pictureUV = (grid + 0.5) / u.picture.zw + l / u.picture.xy;
   return o;
 }
 // A piece placed in device pixels.
@@ -397,18 +401,18 @@ fn cover(d: f32, grow: f32) -> f32 {
   return clamp(d / max(fwidth(d), 1e-4) + 0.5 + grow, 0.0, 1.0);
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
-  let c = textureSample(atlas, samp, i.uv, i.layer);
+  let c = textureSample(picture, samp, i.pictureUV);
   let s = textureSample(shapes, samp, i.uv, i.layer);
   let d = inside(i, s.r);
   // A piece reaches a screen pixel past its outline, under the line, so pieces side by side
   // overlap a little instead of letting the table show between them. Past the picture's own edge
   // there is nothing, so it stops there.
-  let k = cover(d, 1.0) * clamp(c.a * 2.0, 0.0, 1.0);
+  let edge = min(i.pictureUV, 1.0 - i.pictureUV) / max(fwidth(i.pictureUV), vec2f(1e-8));
+  let k = cover(d, 1.0) * clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0);
   // A thin line on the cut sides' outline, a couple of screen pixels wide at any zoom, so joined
   // pieces still show.
   let line = clamp(1.25 - abs(d) / max(fwidth(d), 1e-4), 0.0, 1.0) * 0.3 * s.g;
-  let rgb = mix(c.rgb / max(c.a, 1e-4), vec3f(0.0), line);
-  return vec4f(rgb * k, k);
+  return vec4f(c.rgb * (1.0 - line), c.a) * k;
 }
 @fragment fn fsMask(i: O) -> @location(0) vec4f {
   return vec4f(cover(inside(i, textureSample(shapes, samp, i.uv, i.layer).r), 0.0));
@@ -474,63 +478,16 @@ fn mask(p: vec2f) -> f32 {
 }
 `
 
-// Draws the picture around each piece into its cell of the colour atlas, as the sprite shows it:
-// sprite pixels per world unit sc, the piece's middle in the middle of the sprite. Past the
-// picture's edge there is nothing, with the pixels it ends in partly covered.
-const PICTURE = /* wgsl */ `
-struct PU {
-  // Atlas page size, sprite size (pixels).
-  a: vec4f,
-  // Cell size (pixels), sprites per row, sprites per page.
-  b: vec4f,
-  // sc, picture uv per world unit (x, y), -.
-  c: vec4f,
-  // The picture's size in world units.
-  d: vec4f,
-}
-@group(0) @binding(0) var<uniform> pu: PU;
-@group(0) @binding(1) var pic: texture_2d<f32>;
-@group(0) @binding(2) var samp: sampler;
-struct O {
-  @builtin(position) p: vec4f,
-  @location(0) @interpolate(flat) org: vec2f,
-  @location(1) @interpolate(flat) mid: vec2f,
-}
-@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) cell: u32, @location(0) mid: vec2f) -> O {
-  let k = vi % 6u;
-  let c = vec2f(select(0.0, 1.0, k == 1u || k == 4u || k == 5u), select(0.0, 1.0, k == 2u || k == 3u || k == 5u));
-  let perRow = u32(pu.b.z);
-  let n = cell % u32(pu.b.w);
-  var o: O;
-  o.org = vec2f(f32(n % perRow), f32(n / perRow)) * pu.b.xy;
-  let d = o.org + c * pu.a.zw;
-  o.p = vec4f(d.x / pu.a.x * 2.0 - 1.0, 1.0 - d.y / pu.a.y * 2.0, 0.0, 1.0);
-  o.mid = mid;
-  return o;
-}
-@fragment fn fs(i: O) -> @location(0) vec4f {
-  let sc = pu.c.x;
-  let w = i.mid + (i.p.xy - i.org - pu.a.zw * 0.5) / sc;
-  let c = textureSampleLevel(pic, samp, w * pu.c.yz, 0.0);
-  let h = 0.5 / sc;
-  let cover = clamp((min(w + h, pu.d.xy) - max(w - h, vec2f(0.0))) / (2.0 * h), vec2f(0.0), vec2f(1.0));
-  return c * cover.x * cover.y;
-}
-`
-
-// One mip level from the one above it: each pixel the average of the 2 x 2 it covers (the last row
-// or column standing in for a missing one). Cells are a multiple of the coarsest step apart, so each
-// sprite's halved copy lands in its own cell.
+// Sample at the centres of the smaller image's pixels, including when a side is odd.
 const HALVE = /* wgsl */ `
 @group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
   return vec4f(f32(vi & 1u) * 4.0 - 1.0, f32(vi >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
-  let s = vec2i(textureDimensions(src)) - 1;
-  let q = vec2i(p.xy) * 2;
-  return (textureLoad(src, min(q, s), 0) + textureLoad(src, min(q + vec2i(1, 0), s), 0) +
-          textureLoad(src, min(q + vec2i(0, 1), s), 0) + textureLoad(src, min(q + 1, s), 0)) * 0.25;
+  let size = max(textureDimensions(src) / 2u, vec2u(1u));
+  return textureSampleLevel(src, samp, p.xy / vec2f(size), 0.0);
 }
 `
 
@@ -593,7 +550,7 @@ async function makeCore(): Promise<GpuCore> {
   })
   const lAtlas = d.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: F, texture: { viewDimension: '2d-array' } },
+      { binding: 0, visibility: F, texture: {} },
       { binding: 1, visibility: F, texture: { viewDimension: '2d-array' } },
       { binding: 2, visibility: F, buffer: { type: 'read-only-storage' } },
     ],
@@ -637,9 +594,8 @@ async function makeCore(): Promise<GpuCore> {
     })
   const screen: GPUColorTargetState = { format, blend: over }
   const trayBuffers: GPUVertexBufferLayout[] = [{ arrayStride: TRAY_FLOATS * 4, stepMode: 'instance', attributes: attrs('float32x4', 'float32x4', 'float32x4', 'float32x4') }]
-  const mPicture = d.createShaderModule({ code: PICTURE })
   const mHalve = d.createShaderModule({ code: HALVE })
-  const [bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, picture, halveColor, shapePipes] = await Promise.all([
+  const [bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, halveColor, shapePipes] = await Promise.all([
     pipe(mBg, 'vsFull', 'fsBg', [], { format }, []),
     pipe(mTray, 'vs', 'fs', trayBuffers, screen, []),
     pipe(mTray, 'vs', 'fsMask', trayBuffers, { format: 'r8unorm', blend: over }, []),
@@ -654,24 +610,18 @@ async function makeCore(): Promise<GpuCore> {
     pipe(mPost, 'vsFull', 'fsOutline', [], screen, [lPost]),
     d.createRenderPipelineAsync({
       layout: 'auto',
-      vertex: { module: mPicture, entryPoint: 'vs', buffers: [{ arrayStride: 8, stepMode: 'instance', attributes: [{ format: 'float32x2', offset: 0, shaderLocation: 0 }] }] },
-      fragment: { module: mPicture, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list' },
-    }),
-    d.createRenderPipelineAsync({
-      layout: 'auto',
       vertex: { module: mHalve, entryPoint: 'vs' },
       fragment: { module: mHalve, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
       primitive: { topology: 'triangle-list' },
     }),
     createShapePipelines(d),
   ])
-  const pipes: Record<PipeName, GPURenderPipeline> = { bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, picture, halveColor }
+  const pipes: Record<PipeName, GPURenderPipeline> = { bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, halveColor }
   return { device: d, format, sampler, l0, lAtlas, lTex, lPost, pipes, shapePipes, lost: new Set() }
 }
 
 // canvas holds the table, top the trays and everything above the notes (see frame()).
-export async function createGpu(canvas: HTMLCanvasElement, top: HTMLCanvasElement, atlas: GpuAtlasLayout): Promise<Gpu> {
+export async function createGpu(canvas: HTMLCanvasElement, top: HTMLCanvasElement, options: GpuOptions): Promise<Gpu> {
   const c = await warmGpu()
   const ctx = canvas.getContext('webgpu')
   if (!ctx) throw new Error('No WebGPU canvas context')
@@ -679,7 +629,7 @@ export async function createGpu(canvas: HTMLCanvasElement, top: HTMLCanvasElemen
   const ctxTop = top.getContext('webgpu')
   if (!ctxTop) throw new Error('No WebGPU canvas context')
   ctxTop.configure({ device: c.device, format: c.format, alphaMode: 'premultiplied' })
-  return new Gpu(c, ctx, ctxTop, atlas)
+  return new Gpu(c, ctx, ctxTop, options)
 }
 
 export type { Gpu }
@@ -694,7 +644,7 @@ class Gpu {
   declare cell: CellLayout
   declare atlasSize: [number, number]
   declare spritePx: [number, number]
-  declare atlas: GPUTexture
+  declare picture: GPUTexture
   declare shapes: GPUTexture
   declare corners: GPUBuffer
   declare uniform: Float32Array
@@ -706,16 +656,12 @@ class Gpu {
   declare size: [number, number]
   declare xs: ExtraMask[]
   // Shared by every jigsaw, see GpuCore.
-  declare sampler: GPUSampler
-  declare lTex: GPUBindGroupLayout
   declare lPost: GPUBindGroupLayout
   declare pipes: Record<PipeName, GPURenderPipeline>
   declare core: GpuCore
   declare lostFn: (why: string) => void
   declare g0: GPUBindGroup
   declare gAtlas: GPUBindGroup
-  // Made in setRefImage().
-  declare refTex: GPUTexture
   declare gRef: GPUBindGroup
   // Made in targets().
   declare mask: GPUTexture
@@ -728,17 +674,15 @@ class Gpu {
   declare gSel: GPUBindGroup
   declare gHl: GPUBindGroup
 
-  // atlas: { cells, spw, sph, levels }: how many sprites, their size in pixels, and how many mip
-  // levels each comes with (the sprite and its halved copies).
-  constructor(core: GpuCore, ctx: GPUCanvasContext, ctxTop: GPUCanvasContext, { cells, spw, sph, levels }: GpuAtlasLayout) {
+  constructor(core: GpuCore, ctx: GPUCanvasContext, ctxTop: GPUCanvasContext, { room, image, spw, sph, levels }: GpuOptions) {
+    const { width, height, cols, rows } = room
+    const cells = cols * rows
     const device = core.device
     this.core = core
     this.device = device
     this.ctx = ctx
     this.ctxTop = ctxTop
     this.format = core.format
-    this.sampler = core.sampler
-    this.lTex = core.lTex
     this.lPost = core.lPost
     this.pipes = core.pipes
     this.onLost = null
@@ -752,31 +696,29 @@ class Gpu {
     const cw = Math.ceil((spw + step) / step) * step
     const ch = Math.ceil((sph + step) / step) * step
     const perRow = Math.max(1, Math.floor(P / cw))
-    const rows = Math.ceil(cells / perRow)
+    const atlasRows = Math.ceil(cells / perRow)
     // The shape pass needs depth and stencil for just one page at a time. Spread
     // the rows evenly over shorter pages to bound that temporary allocation.
-    const maxRows = Math.max(1, Math.floor(Math.min(P, 1024) / ch), Math.ceil(rows / device.limits.maxTextureArrayLayers))
-    const rowsPerPage = Math.ceil(rows / Math.ceil(rows / maxRows))
-    const layers = Math.ceil(rows / rowsPerPage)
+    const maxRows = Math.max(1, Math.floor(Math.min(P, 1024) / ch), Math.ceil(atlasRows / device.limits.maxTextureArrayLayers))
+    const rowsPerPage = Math.ceil(atlasRows / Math.ceil(atlasRows / maxRows))
+    const layers = Math.ceil(atlasRows / rowsPerPage)
     if (cw > P || rowsPerPage * ch > P) throw new Error('Too many pieces for the GPU')
-    const pw = rows > 1 ? perRow * cw : cells * cw
+    const pw = atlasRows > 1 ? perRow * cw : cells * cw
     const ph = rowsPerPage * ch
     this.cell = { cw, ch, perRow, perPage: perRow * rowsPerPage, levels }
     this.atlasSize = [pw, ph]
     this.spritePx = [spw, sph]
-    const atlas = (format: GPUTextureFormat) =>
-      device.createTexture({
-        size: [pw, ph, layers],
-        format,
-        mipLevelCount: levels,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-      })
-    this.atlas = atlas('rgba8unorm')
-    this.shapes = atlas('rg8unorm')
+    this.shapes = device.createTexture({
+      size: [pw, ph, layers],
+      format: 'rg8unorm',
+      mipLevelCount: levels,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    })
     // Each piece's corners (see PIECE above), set with setCorners().
     this.corners = device.createBuffer({ size: Math.max(1, cells) * 8 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
 
-    this.uniform = new Float32Array(24)
+    this.uniform = new Float32Array(28)
+    this.uniform.set([width, height, cols, rows], 24)
     this.ubuf = device.createBuffer({ size: this.uniform.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     // Blur (two passes), shadow and outline (selection, hover) settings.
     this.post = {} as Record<PostName, GPUBuffer>
@@ -793,84 +735,24 @@ class Gpu {
       layout: l0,
       entries: [
         { binding: 0, resource: { buffer: this.ubuf } },
-        { binding: 1, resource: this.sampler },
+        { binding: 1, resource: core.sampler },
       ],
     })
+    this.picture = this.uploadPicture(image)
+    const view = this.picture.createView()
+    this.gRef = device.createBindGroup({ layout: core.lTex, entries: [{ binding: 0, resource: view }] })
     this.gAtlas = device.createBindGroup({
       layout: lAtlas,
       entries: [
-        { binding: 0, resource: this.atlas.createView({ dimension: '2d-array' }) },
+        { binding: 0, resource: view },
         { binding: 1, resource: this.shapes.createView({ dimension: '2d-array' }) },
         { binding: 2, resource: { buffer: this.corners } },
       ],
     })
-    // Until an image is set, images draw from a single clear pixel.
-    this.setRefImage(null)
   }
 
   drawShapes(geo: PuzzleGeometry, sc: number) {
     drawShapes(this.device, this.core.shapePipes, this.shapes, this.cell, this.spritePx, geo, sc)
-  }
-
-  // Draws the picture around every piece into the colour atlas, with its halved copies. image: the
-  // whole picture; mids: each piece's middle (x, y) in world units; sc: sprite pixels per world
-  // unit; size: the picture's size in world units; uv: picture uv per world unit (x, y).
-  drawPicture(image: HTMLImageElement, mids: Float32Array, { sc, size, uv }: { sc: number; size: readonly number[]; uv: readonly number[] }) {
-    const d = this.device
-    const w = image.naturalWidth || image.width
-    const h = image.naturalHeight || image.height
-    const pic = d.createTexture({ size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-    d.queue.copyExternalImageToTexture({ source: image }, { texture: pic, premultipliedAlpha: true }, { width: w, height: h })
-    const { cw, ch, perRow, perPage } = this.cell
-    const ubuf = d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    d.queue.writeBuffer(ubuf, 0, new Float32Array([...this.atlasSize, ...this.spritePx, cw, ch, perRow, perPage, sc, uv[0], uv[1], 0, size[0], size[1], 0, 0]))
-    const vbuf = d.createBuffer({ size: Math.max(8, mids.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-    d.queue.writeBuffer(vbuf, 0, mids)
-    const group = d.createBindGroup({
-      layout: this.pipes.picture.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: ubuf } },
-        { binding: 1, resource: pic.createView() },
-        { binding: 2, resource: d.createSampler({ magFilter: 'linear', minFilter: 'linear' }) },
-      ],
-    })
-    const enc = d.createCommandEncoder()
-    const n = mids.length / 2
-    for (let z = 0; z * perPage < n; z++) {
-      const pass = enc.beginRenderPass({ colorAttachments: [{ view: this.layer(this.atlas, z, 0), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
-      pass.setPipeline(this.pipes.picture)
-      pass.setBindGroup(0, group)
-      pass.setVertexBuffer(0, vbuf)
-      pass.draw(6, Math.min(perPage, n - z * perPage), 0, z * perPage)
-      pass.end()
-      this.halve(enc, this.atlas, this.pipes.halveColor, z, 0, this.atlasSize[1])
-    }
-    d.queue.submit([enc.finish()])
-    // Freed once the GPU is done with them.
-    pic.destroy()
-    ubuf.destroy()
-    vbuf.destroy()
-  }
-
-  // One page and mip level of an atlas, as a 2D view.
-  layer(texture: GPUTexture, z: number, level: number) {
-    return texture.createView({ dimension: '2d', baseArrayLayer: z, arrayLayerCount: 1, baseMipLevel: level, mipLevelCount: 1 })
-  }
-
-  // Remakes the halved copies of rows y0 to y1 (pixels) of an atlas's page z, level by level.
-  halve(enc: GPUCommandEncoder, texture: GPUTexture, pipeline: GPURenderPipeline, z: number, y0: number, y1: number) {
-    for (let l = 1; l < this.cell.levels; l++) {
-      const H = Math.max(1, this.atlasSize[1] >> l)
-      const a = Math.min(H, y0 >> l)
-      const b = Math.min(H, Math.ceil(y1 / (1 << l)))
-      if (b <= a) break
-      const pass = enc.beginRenderPass({ colorAttachments: [{ view: this.layer(texture, z, l), loadOp: 'load', storeOp: 'store' }] })
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.layer(texture, z, l - 1) }] }))
-      pass.setScissorRect(0, a, Math.max(1, this.atlasSize[0] >> l), b - a)
-      pass.draw(3)
-      pass.end()
-    }
   }
 
   // Every piece's corners: 32 floats each, as the shader reads them (see PIECE above).
@@ -878,32 +760,33 @@ class Gpu {
     this.device.queue.writeBuffer(this.corners, 0, data.buffer, data.byteOffset, data.byteLength)
   }
 
-  // The image reference images show: a canvas, with halved copies made on the GPU for its mip levels.
-  setRefImage(image: HTMLCanvasElement | OffscreenCanvas | null) {
-    this.refTex?.destroy()
+  // Keep the original pixels for zooming in and make smaller copies for zooming out.
+  private uploadPicture(image: HTMLImageElement) {
     const d = this.device
-    const [w, h] = image ? [image.width, image.height] : [1, 1]
-    const levels = image ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1
-    this.refTex = d.createTexture({
-      size: [w, h],
+    const { naturalWidth: width, naturalHeight: height } = image
+    const levels = Math.floor(Math.log2(Math.max(width, height))) + 1
+    const texture = d.createTexture({
+      size: [width, height],
       format: 'rgba8unorm',
       mipLevelCount: levels,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     })
-    if (image) {
-      d.queue.copyExternalImageToTexture({ source: image }, { texture: this.refTex, mipLevel: 0, premultipliedAlpha: true }, { width: w, height: h })
-      const pipeline = this.pipes.halveColor
-      const enc = d.createCommandEncoder()
-      for (let l = 1; l < levels; l++) {
-        const pass = enc.beginRenderPass({ colorAttachments: [{ view: this.layer(this.refTex, 0, l), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
-        pass.setPipeline(pipeline)
-        pass.setBindGroup(0, d.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.layer(this.refTex, 0, l - 1) }] }))
-        pass.draw(3)
-        pass.end()
-      }
-      d.queue.submit([enc.finish()])
+    d.queue.copyExternalImageToTexture({ source: image }, { texture, premultipliedAlpha: true }, { width, height })
+    const pipeline = this.pipes.halveColor
+    const enc = d.createCommandEncoder()
+    const level = (baseMipLevel: number) => texture.createView({ baseMipLevel, mipLevelCount: 1 })
+    for (let l = 1; l < levels; l++) {
+      const pass = enc.beginRenderPass({ colorAttachments: [{ view: level(l), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, d.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: level(l - 1) }, { binding: 1, resource: this.core.sampler }],
+      }))
+      pass.draw(3)
+      pass.end()
     }
-    this.gRef = this.device.createBindGroup({ layout: this.lTex, entries: [{ binding: 0, resource: this.refTex.createView() }] })
+    d.queue.submit([enc.finish()])
+    return texture
   }
 
   // A vertex buffer at least size bytes big, holding data.
@@ -1192,7 +1075,7 @@ class Gpu {
     this.core.lost.delete(this.lostFn)
     this.ctx.unconfigure()
     this.ctxTop.unconfigure()
-    for (const t of [this.atlas, this.shapes, this.refTex, this.mask, this.shA, this.shB]) t?.destroy()
+    for (const t of [this.picture, this.shapes, this.mask, this.shA, this.shB]) t?.destroy()
     for (const b of [this.corners, this.ubuf, ...Object.values(this.post), ...Object.values(this.buffers)]) b.destroy()
     for (const x of this.xs) {
       x.tex.destroy()

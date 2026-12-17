@@ -15,8 +15,8 @@ const MIN = 4
 const toCount = (v: number) => Math.round(Math.exp(Math.log(MIN) + ((Math.log(MAX) - Math.log(MIN)) * v) / 100))
 const toSlider = (n: number) => ((Math.log(n) - Math.log(MIN)) / (Math.log(MAX) - Math.log(MIN))) * 100
 const clampCount = (n: number) => Math.min(MAX, Math.max(MIN, Math.round(n)))
-// The stored image's long side: 2400px, or more for big jigsaws so each piece keeps about 55px.
-const maxSide = (cols: number, rows: number) => Math.min(4000, Math.max(2400, Math.max(cols, rows) * 55))
+// Keep detail for zooming in, regardless of how many pieces the picture is cut into.
+const MAX_SIDE = 4000
 
 // The file as an image, loaded. Its object URL is let go once loaded: the image keeps its pixels.
 function loadImage(file: File) {
@@ -43,6 +43,7 @@ async function encode(img: HTMLImageElement, maxSide: number, quality: number) {
   c.width = Math.max(1, Math.round(img.naturalWidth * k))
   c.height = Math.max(1, Math.round(img.naturalHeight * k))
   const ctx = c.getContext('2d')!
+  ctx.imageSmoothingQuality = 'high'
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, c.width, c.height)
   ctx.drawImage(img, 0, 0, c.width, c.height)
@@ -196,7 +197,7 @@ export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
     try {
       const owner = await requireName()
       if (!owner || request.current !== n) return
-      const [full, thumb] = await Promise.all([encode(img, maxSide(grid.cols, grid.rows), 0.9), encode(img, 480, 0.8)])
+      const [full, thumb] = await Promise.all([encode(img, MAX_SIDE, 0.9), encode(img, 480, 0.8)])
       const player = currentPlayer()
       if (request.current !== n || player?.id !== owner || location.pathname !== paths.new) return
       const room = { cols: grid.cols, rows: grid.rows, width: full.width, height: full.height, shape, seed, longPieces: false }

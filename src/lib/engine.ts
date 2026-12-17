@@ -756,7 +756,6 @@ export class Engine {
   replaying?: boolean
   noSelHistory?: boolean
   refAspect: number
-  refImg: HTMLCanvasElement
   bounds: Box
   dpr: number
   vw: number
@@ -1029,11 +1028,6 @@ export class Engine {
     this.inPress = false
     this.pressId = 0
     this.refAspect = image.naturalHeight / image.naturalWidth
-    const rk = Math.min(1, 2048 / Math.max(image.naturalWidth, image.naturalHeight))
-    this.refImg = document.createElement('canvas')
-    this.refImg.width = Math.max(1, Math.round(image.naturalWidth * rk))
-    this.refImg.height = Math.max(1, Math.round(image.naturalHeight * rk))
-    this.refImg.getContext('2d')!.drawImage(image, 0, 0, this.refImg.width, this.refImg.height)
 
     const b = this.bbox(this.order)
     const ext = Math.max(b.x1 - b.x0, b.y1 - b.y0, room.width, room.height) * TABLE
@@ -1090,24 +1084,15 @@ export class Engine {
     this.ready = this.startGpu()
   }
 
-  // Submit the complete atlases before the first frame, so all pieces appear together.
+  // Upload the picture and build the shape atlas before the first frame, so all pieces appear together.
   async startGpu(): Promise<void> {
     const { size: [spw, sph], levels, sc } = this.sprite
-    const gpu = await createGpu(this.gpuEl, this.gpuTop, { cells: this.n, spw, sph, levels })
+    const gpu = await createGpu(this.gpuEl, this.gpuTop, { room: this.room, image: this.image, spw, sph, levels })
     if (this.raf === -1) return gpu.destroy()
     this.gpu = gpu
     // A jigsaw opened after this starts WebGPU afresh, see warmGpu().
     gpu.onLost = (why) => console.error('WebGPU device lost:', why)
-    gpu.setRefImage(this.refImg)
     gpu.setCorners(spriteCorners(this.geo, this.sprite))
-    const mids = new Float32Array(this.n * 2)
-    for (const p of this.geo.pieces) mids.set([p.cx, p.cy], p.i * 2)
-    const k = this.image.naturalWidth / this.room.width
-    gpu.drawPicture(this.image, mids, {
-      sc,
-      size: [this.room.width, this.room.height],
-      uv: [1 / this.room.width, k / this.image.naturalHeight],
-    })
     gpu.drawShapes(this.geo, sc)
     this.canvas.before(this.gpuEl)
     this.canvas.after(this.gpuTop)

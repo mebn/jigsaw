@@ -1,5 +1,5 @@
-// The GPU builds a colour atlas and an outline distance atlas with matching mip levels.
-// See spriteBuilder.ts for the shape passes and gpu.ts for how the two are sampled.
+// The GPU builds an outline distance atlas with its own mip levels, independent of the picture.
+// See spriteBuilder.ts for the shape passes and gpu.ts for how the atlas is sampled.
 import { longPaths } from './geometry.ts'
 import type { Piece, PuzzleGeometry } from './geometry.ts'
 

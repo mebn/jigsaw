@@ -2,6 +2,7 @@
 
 ## 17 December 2026
 
+- Pieces and reference pictures look sharper when you zoom in.
 - Notes can be edited in every split-screen pane.
 - Clicking away saves a tray name, and `Esc` cancels the edit.
 - Keyboard navigation works more reliably in menus, search and dialogs.

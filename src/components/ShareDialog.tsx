@@ -23,7 +23,7 @@ interface Gif {
 export default function ShareDialog({ engine, ranked, onClose, closing }: ShareDialogProps) {
   // The picture as a promise, so copying it still counts as the click that asked for it.
   const picture = useRef<Promise<Blob> | null>(null)
-  picture.current ??= renderShare({ image: engine.refImg, ranked })
+  picture.current ??= renderShare({ image: engine.image, ranked })
   // The picture's address once made, or 'failed'.
   const [pictureUrl, setPictureUrl] = useState<string | null>(null)
   // The GIF: null while it's being made, 'none' when there's nothing to make it from, 'failed' when it
@@ -51,7 +51,7 @@ export default function ShareDialog({ engine, ranked, onClose, closing }: ShareD
       .then<Blob | null | 'none' | 'failed'>((list) => {
         const frames = framesFor(list, engine.unit)
         if (frames.length < 2) return 'none'
-        return renderTimelapse({ room: engine.room, geo: engine.geo, image: engine.refImg, frames, stopped: () => stop })
+        return renderTimelapse({ room: engine.room, geo: engine.geo, image: engine.image, frames, stopped: () => stop })
       })
       .catch((): 'failed' => 'failed')
       .then((blob) => {
