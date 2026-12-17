@@ -16,7 +16,9 @@
 // change, and the shader puts them on the screen with the camera.
 
 import { SDF_R } from './sprites.ts'
-import type { ShapePixels } from './sprites.ts'
+import type { PuzzleGeometry } from './geometry.ts'
+import { createShapePipelines, drawShapes } from './spriteBuilder.ts'
+import type { CellLayout, ShapePipelines } from './spriteBuilder.ts'
 
 // The atlases' layout (see Gpu): how many sprites (cells), their size in pixels (spw, sph), and how
 // many mip levels each comes with (the sprite and its halved copies).
@@ -96,10 +98,10 @@ interface ExtraMask {
   group: GPUBindGroup
 }
 
-// Floats per instance: pieces [m00 m01 m10 m11 x y cell -], trays [rect fill stroke (radius width
+// Floats per instance: pieces [m00 m01 m10 m11 x y cell], trays [rect fill stroke (radius width
 // lift angle)], images [rect border (width opacity angle -) part]. An angle (radians) turns the box
 // around its middle. The instance classes below write them.
-const PIECE_FLOATS = 8
+const PIECE_FLOATS = 7
 const TRAY_FLOATS = 16
 const REF_FLOATS = 16
 
@@ -139,8 +141,8 @@ export class PieceInstances extends Instances {
     super(PIECE_FLOATS)
   }
   // The piece in atlas cell, turned a (radians) and scaled z (device px per sprite unit), its middle
-  // at (x, y) in device px, drawn with opacity alpha.
-  put(cell: number, a: number, z: number, x: number, y: number, alpha = 1) {
+  // at (x, y) in device px.
+  put(cell: number, a: number, z: number, x: number, y: number) {
     const k = this.next()
     const c = Math.cos(a) * z
     const s = Math.sin(a) * z
@@ -152,7 +154,6 @@ export class PieceInstances extends Instances {
     d[k + 4] = x
     d[k + 5] = y
     this.u32[k + 6] = cell
-    d[k + 7] = alpha
   }
 }
 
@@ -340,10 +341,9 @@ struct O {
   @location(1) @interpolate(flat) layer: u32,
   @location(2) sp: vec2f,
   @location(3) @interpolate(flat) cell: u32,
-  @location(4) @interpolate(flat) alpha: f32,
 }
 // A corner of the piece in atlas cell, its turn and scale m and middle pos in device pixels.
-fn piece(vi: u32, m: vec4f, pos: vec2f, cell: u32, alpha: f32) -> O {
+fn piece(vi: u32, m: vec4f, pos: vec2f, cell: u32) -> O {
   let c = corner(vi);
   let l = (c - 0.5) * u.s0.zw;
   var o: O;
@@ -355,18 +355,17 @@ fn piece(vi: u32, m: vec4f, pos: vec2f, cell: u32, alpha: f32) -> O {
   o.layer = cell / perPage;
   o.sp = c * u.s2.xy;
   o.cell = cell;
-  o.alpha = alpha;
   return o;
 }
 // A piece placed in device pixels.
 @vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) m: vec4f, @location(1) pos: vec2f,
-              @location(2) cell: u32, @location(3) alpha: f32) -> O {
-  return piece(vi, m, pos, cell, alpha);
+              @location(2) cell: u32) -> O {
+  return piece(vi, m, pos, cell);
 }
 // A piece placed in world units (m unscaled), put on the screen with the camera.
 @vertex fn vsWorld(@builtin(vertex_index) vi: u32, @location(0) m: vec4f, @location(1) pos: vec2f,
-                   @location(2) cell: u32, @location(3) alpha: f32) -> O {
-  return piece(vi, m * u.cam.z, (pos - u.cam.xy) * u.cam.z + u.s0.xy * 0.5, cell, alpha);
+                   @location(2) cell: u32) -> O {
+  return piece(vi, m * u.cam.z, (pos - u.cam.xy) * u.cam.z + u.s0.xy * 0.5, cell);
 }
 // How far inside the piece this pixel is, in pixels of the mip level being read (negative outside;
 // each level has its own distance, see sprites.ts). Blending the shape's distance between sprite
@@ -409,7 +408,7 @@ fn cover(d: f32, grow: f32) -> f32 {
   // pieces still show.
   let line = clamp(1.25 - abs(d) / max(fwidth(d), 1e-4), 0.0, 1.0) * 0.3 * s.g;
   let rgb = mix(c.rgb / max(c.a, 1e-4), vec3f(0.0), line);
-  return vec4f(rgb * k, k) * i.alpha;
+  return vec4f(rgb * k, k);
 }
 @fragment fn fsMask(i: O) -> @location(0) vec4f {
   return vec4f(cover(inside(i, textureSample(shapes, samp, i.uv, i.layer).r), 0.0));
@@ -546,6 +545,7 @@ interface GpuCore {
   lTex: GPUBindGroupLayout
   lPost: GPUBindGroupLayout
   pipes: Record<PipeName, GPURenderPipeline>
+  shapePipes: ShapePipelines
   // Called with why, if the device is lost.
   lost: Set<(why: string) => void>
 }
@@ -627,7 +627,7 @@ async function makeCore(): Promise<GpuCore> {
     })
     return attributes
   }
-  const pieceBuffers: GPUVertexBufferLayout[] = [{ arrayStride: PIECE_FLOATS * 4, stepMode: 'instance', attributes: attrs('float32x4', 'float32x2', 'uint32', 'float32') }]
+  const pieceBuffers: GPUVertexBufferLayout[] = [{ arrayStride: PIECE_FLOATS * 4, stepMode: 'instance', attributes: attrs('float32x4', 'float32x2', 'uint32') }]
   const pipe = (m: GPUShaderModule, vs: string, fs: string, buffers: GPUVertexBufferLayout[], target: GPUColorTargetState, layoutGroups: GPUBindGroupLayout[]) =>
     d.createRenderPipelineAsync({
       layout: layout(...layoutGroups),
@@ -639,7 +639,7 @@ async function makeCore(): Promise<GpuCore> {
   const trayBuffers: GPUVertexBufferLayout[] = [{ arrayStride: TRAY_FLOATS * 4, stepMode: 'instance', attributes: attrs('float32x4', 'float32x4', 'float32x4', 'float32x4') }]
   const mPicture = d.createShaderModule({ code: PICTURE })
   const mHalve = d.createShaderModule({ code: HALVE })
-  const [bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, picture, halveColor] = await Promise.all([
+  const [bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, picture, halveColor, shapePipes] = await Promise.all([
     pipe(mBg, 'vsFull', 'fsBg', [], { format }, []),
     pipe(mTray, 'vs', 'fs', trayBuffers, screen, []),
     pipe(mTray, 'vs', 'fsMask', trayBuffers, { format: 'r8unorm', blend: over }, []),
@@ -664,9 +664,10 @@ async function makeCore(): Promise<GpuCore> {
       fragment: { module: mHalve, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
       primitive: { topology: 'triangle-list' },
     }),
+    createShapePipelines(d),
   ])
   const pipes: Record<PipeName, GPURenderPipeline> = { bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, picture, halveColor }
-  return { device: d, format, sampler, l0, lAtlas, lTex, lPost, pipes, lost: new Set() }
+  return { device: d, format, sampler, l0, lAtlas, lTex, lPost, pipes, shapePipes, lost: new Set() }
 }
 
 // canvas holds the table, top the trays and everything above the notes (see frame()).
@@ -690,14 +691,12 @@ class Gpu {
   declare format: GPUTextureFormat
   // Called with why, when the GPU device is lost.
   declare onLost: ((why: string) => void) | null
-  declare cell: { cw: number; ch: number; perRow: number; perPage: number; levels: number }
+  declare cell: CellLayout
   declare atlasSize: [number, number]
   declare spritePx: [number, number]
   declare atlas: GPUTexture
   declare shapes: GPUTexture
   declare corners: GPUBuffer
-  // Which cells have their shape on the GPU (1).
-  declare has: Uint8Array
   declare uniform: Float32Array
   declare ubuf: GPUBuffer
   declare post: Record<PostName, GPUBuffer>
@@ -754,11 +753,14 @@ class Gpu {
     const ch = Math.ceil((sph + step) / step) * step
     const perRow = Math.max(1, Math.floor(P / cw))
     const rows = Math.ceil(cells / perRow)
-    const rowsPerPage = Math.max(1, Math.floor(P / ch))
+    // The shape pass needs depth and stencil for just one page at a time. Spread
+    // the rows evenly over shorter pages to bound that temporary allocation.
+    const maxRows = Math.max(1, Math.floor(Math.min(P, 1024) / ch), Math.ceil(rows / device.limits.maxTextureArrayLayers))
+    const rowsPerPage = Math.ceil(rows / Math.ceil(rows / maxRows))
     const layers = Math.ceil(rows / rowsPerPage)
-    if (cw > P || ch > P || layers > device.limits.maxTextureArrayLayers) throw new Error('Too many pieces for the GPU')
+    if (cw > P || rowsPerPage * ch > P) throw new Error('Too many pieces for the GPU')
     const pw = rows > 1 ? perRow * cw : cells * cw
-    const ph = (layers > 1 ? rowsPerPage : rows) * ch
+    const ph = rowsPerPage * ch
     this.cell = { cw, ch, perRow, perPage: perRow * rowsPerPage, levels }
     this.atlasSize = [pw, ph]
     this.spritePx = [spw, sph]
@@ -767,13 +769,12 @@ class Gpu {
         size: [pw, ph, layers],
         format,
         mipLevelCount: levels,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
       })
     this.atlas = atlas('rgba8unorm')
     this.shapes = atlas('rg8unorm')
     // Each piece's corners (see PIECE above), set with setCorners().
     this.corners = device.createBuffer({ size: Math.max(1, cells) * 8 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    this.has = new Uint8Array(cells)
 
     this.uniform = new Float32Array(24)
     this.ubuf = device.createBuffer({ size: this.uniform.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -807,52 +808,8 @@ class Gpu {
     this.setRefImage(null)
   }
 
-  // The cell's place in the atlases: [x, y, page].
-  cellAt(cell: number): [number, number, number] {
-    const { cw, ch, perRow, perPage } = this.cell
-    const k = cell % perPage
-    return [(k % perRow) * cw, Math.floor(k / perRow) * ch, Math.floor(cell / perPage)]
-  }
-
-  // Puts a piece's shape (every mip level of it, two bytes a pixel, see sprites.ts) in its cell of
-  // the shape atlas.
-  upload(cell: number, shape: ShapePixels) {
-    this.uploadMany([{ cell, shape }])
-  }
-
-  // The same for many pieces at once. Pieces in cells side by side along a row of the atlas go
-  // together, each mip level in one write, gutters and all (which stay clear).
-  uploadMany(list: { cell: number; shape: ShapePixels }[]) {
-    const { perRow, perPage, cw, levels } = this.cell
-    const items = list.filter((it) => it.cell < this.has.length).sort((a, b) => a.cell - b.cell)
-    for (let a = 0; a < items.length; ) {
-      // A run of cells one after another in the same row.
-      let b = a + 1
-      while (b < items.length && items[b].cell === items[b - 1].cell + 1 && items[b].cell % perRow !== 0 && Math.floor(items[b].cell / perPage) === Math.floor(items[a].cell / perPage)) b++
-      const [x, y, z] = this.cellAt(items[a].cell)
-      for (let l = 0; l < levels; l++) {
-        const first = items[a].shape[l]
-        if (!first) continue
-        const { w, h } = first
-        if (b - a === 1) {
-          this.device.queue.writeTexture({ texture: this.shapes, mipLevel: l, origin: { x: x >> l, y: y >> l, z } }, first.data, { bytesPerRow: w * 2 }, { width: w, height: h })
-          continue
-        }
-        // Each sprite's rows at its cell's place in one strip, two bytes a pixel.
-        const step = cw >> l
-        const W = (b - a - 1) * step + w
-        const strip = new Uint8Array(W * h * 2)
-        for (let k = a; k < b; k++) {
-          const lv = items[k].shape[l]
-          if (!lv || lv.w !== w || lv.h !== h) continue
-          const off = (k - a) * step * 2
-          for (let r = 0; r < h; r++) strip.set(lv.data.subarray(r * w * 2, (r + 1) * w * 2), r * W * 2 + off)
-        }
-        this.device.queue.writeTexture({ texture: this.shapes, mipLevel: l, origin: { x: x >> l, y: y >> l, z } }, strip, { bytesPerRow: W * 2 }, { width: W, height: h })
-      }
-      for (let k = a; k < b; k++) this.has[items[k].cell] = 1
-      a = b
-    }
+  drawShapes(geo: PuzzleGeometry, sc: number) {
+    drawShapes(this.device, this.core.shapePipes, this.shapes, this.cell, this.spritePx, geo, sc)
   }
 
   // Draws the picture around every piece into the colour atlas, with its halved copies. image: the
@@ -878,7 +835,7 @@ class Gpu {
       ],
     })
     const enc = d.createCommandEncoder()
-    const n = this.has.length
+    const n = mids.length / 2
     for (let z = 0; z * perPage < n; z++) {
       const pass = enc.beginRenderPass({ colorAttachments: [{ view: this.layer(this.atlas, z, 0), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
       pass.setPipeline(this.pipes.picture)

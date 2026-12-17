@@ -9,6 +9,8 @@
 - Pieces return to the table when someone disconnects mid-drag.
 - Unfinished jigsaws no longer show 100% progress.
 - Your email address stays private while you play.
+- All pieces appear together when you open a jigsaw.
+- Pictures on the jigsaws page appear faster.
 
 ## 23 November 2026
 

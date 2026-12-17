@@ -517,12 +517,17 @@ button {
   inset: 0;
   z-index: 50;
   overflow: hidden;
-  background: var(--wall);
-  animation: gallery-in 0.55s ease 0.12s both;
 }
-@keyframes gallery-in {
-  from {
-    opacity: 0;
+/* Only the wall fades over a departing table. The pictures are visible as soon as they load. */
+.gallery::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--wall);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .room.leaving + .gallery::before {
+    animation: fade 0.55s ease;
   }
 }
 /* A jigsaw was clicked: the jigsaws go, and once its table is ready the page fades over it. The
@@ -533,12 +538,10 @@ button {
 .gallery.going .gallery-actions,
 .gallery.going .gallery-head h1,
 .gallery.going .gallery-tabs,
+.gallery.going .canvas-heading,
 .gallery.going .tile {
   opacity: 0;
   transition: opacity 0.22s ease;
-}
-.gallery.going .tile {
-  animation: none;
 }
 /* Pictures and links can't be dragged off the page. */
 .gallery .tile,
@@ -695,16 +698,13 @@ button {
   text-transform: uppercase;
   white-space: nowrap;
   color: var(--muted);
-  animation: fade 0.5s ease 0.2s both;
-  transition: opacity 0.2s;
 }
 .canvas-heading .n {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
   opacity: 0.7;
 }
-.gallery.going .canvas-heading,
-/* A jigsaw on the page: rises into place as the page comes in, the later ones a little later. */
+/* A jigsaw on the page or in a player's window. */
 .tile {
   position: relative;
   display: flex;
@@ -714,8 +714,6 @@ button {
   text-decoration: none;
   outline: 0;
   -webkit-tap-highlight-color: transparent;
-  animation: tile-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: calc(0.22s + var(--i, 0) * 40ms);
 }
 @keyframes tile-in {
   from {
@@ -962,7 +960,6 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   .gallery,
-  .tile,
   .room.leaving {
     animation-duration: 0.01s;
     animation-delay: 0s;
@@ -2505,8 +2502,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   gap: 6px;
   scroll-snap-align: start;
 }
-.profile-room .tile {
-  animation-delay: calc(var(--i, 0) * 40ms);
+@media (prefers-reduced-motion: no-preference) {
+  .profile-room .tile {
+    animation: tile-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation-delay: calc(var(--i, 0) * 40ms);
+  }
 }
 @media (max-width: 480px) {
   .profile-empty {

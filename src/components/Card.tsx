@@ -84,8 +84,7 @@ export function infoLines(r: ArtRoom, width = Infinity) {
 }
 
 // The caption under a jigsaw's picture, in lines that fit in width (see infoLines).
-export function ArtInfo({ r, width }: { r: ArtRoom; width?: number }) {
-  const lines = infoLines(r, width)
+export function ArtInfo({ lines }: { lines: ReturnType<typeof infoLines> }) {
   return (
     <span className="art-info">
       {lines.map((line, l) => (
@@ -127,7 +126,7 @@ function untilt(e: ReactPointerEvent<HTMLElement>) {
 
 interface TileProps {
   r: ArtRoom & { done: boolean; progress: number }
-  i: number
+  i?: number
   onPick: (e: MouseEvent<HTMLAnchorElement>, id: string) => void
   children: ReactNode
   below?: ReactNode
@@ -142,7 +141,7 @@ export function Tile({ r, i, onPick, children, below, extra }: TileProps) {
       className="tile art"
       href={paths.room(r.id)}
       draggable={false}
-      style={{ '--i': Math.min(i, 14) } as CSSProperties}
+      style={i === undefined ? undefined : { '--i': Math.min(i, 14) } as CSSProperties}
       onClick={(e) => onPick(e, r.id)}
       onPointerMove={tilt}
       onPointerLeave={untilt}

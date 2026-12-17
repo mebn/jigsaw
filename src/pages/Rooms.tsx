@@ -16,7 +16,7 @@ import Confirm from "../components/Confirm.tsx";
 import RoomInfo from "../components/RoomInfo.tsx";
 import SortButton from "../components/SortButton.tsx";
 import { useRoomLists } from "../lib/roomLists.ts";
-import type { RoomListDef } from "../lib/roomLists.ts";
+import type { RoomListCache, RoomListDef } from "../lib/roomLists.ts";
 import { useLinger } from "../lib/linger.ts";
 
 const NewRoom = lazy(() => import("./NewRoom.tsx"));
@@ -57,6 +57,7 @@ const SORTS: { key: RoomSort; title: string }[] = [
 ];
 
 interface GalleryProps {
+  cache: RoomListCache;
   // On the jigsaws page (false while it waits over a jigsaw that is opening).
   here: boolean;
   closing: boolean;
@@ -64,7 +65,7 @@ interface GalleryProps {
   newOpen: boolean;
 }
 
-export default function Gallery({ here, closing, newOpen }: GalleryProps) {
+export default function Gallery({ here, closing, newOpen, cache }: GalleryProps) {
   const { player, playerId, openLogin } = useApp();
   // WebGPU starts now, so a jigsaw opened from here shows sooner. Its code is loaded with the
   // jigsaw page's, not with this page's.
@@ -100,6 +101,7 @@ export default function Gallery({ here, closing, newOpen }: GalleryProps) {
     LISTS[tab],
     sort,
     player?.passphrase,
+    cache,
   );
 
   // A jigsaw was clicked: the page fades and its table zooms in (see App.tsx and Room.tsx).
@@ -142,9 +144,8 @@ export default function Gallery({ here, closing, newOpen }: GalleryProps) {
     (p: Placed) => (
       <Tile
         r={p.r}
-        i={p.i}
         onPick={pick}
-        below={<ArtInfo r={p.r} width={p.w} />}
+        below={<ArtInfo lines={p.lines} />}
         extra={
           <>
             <button

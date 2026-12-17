@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.ts'
 import type { RoomListKind, RoomPage, RoomSort } from '../../shared/protocol.ts'
 import type { Section } from '../components/Gallery.tsx'
@@ -14,35 +14,25 @@ interface Shown {
   pages: RoomPage[]
 }
 
+// At most the first page of each section for each tab and sort.
+export type RoomListCache = Map<string, Shown>
+
 // Lists of jigsaws shown one after another, each under its heading, all in the order sort (a list
 // that can't be sorted that way keeps its own, see ORDERS in server/rooms.ts). They load a page at a
 // time: the first page of the first list, then more() (as the canvas nears its end) loads the next
 // page, and once a list has all loaded, the first page of the list after it. So what's on the screen
 // never moves down as more comes. Switching to other lists or another order, what was shown stays
 // until they come, or lists seen before show at once while they load again.
-export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, passphrase: string | null | undefined) {
+export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, passphrase: string | null | undefined, cache: RoomListCache) {
+  const key = `${lists.map((l) => l.kind).join()} ${sort}`
   // What's shown: which lists in which order (key), and the pages of each loaded so far (lists not
   // started yet aren't in it). null while the first loads, or 'failed'.
-  const [got, setGot] = useState<Shown | 'failed' | null>(null)
+  const [got, setGot] = useState<Shown | 'failed' | null>(() => cache.get(key) ?? null)
   // The latest request, so an answer to an older one (another tab or order) is left out.
   const asked = useRef(0)
-  const loading = useRef(false)
-  // What each set of lists in each order had last, by key, for this player.
-  const key = `${lists.map((l) => l.kind).join()} ${sort}`
-  const seen = useRef(new Map<string, Shown>())
-  useLayoutEffect(() => {
-    seen.current.clear()
-    asked.current++
-    setGot(null)
-  }, [passphrase])
-  const show = useCallback(
-    (pages: RoomPage[]) => {
-      const shown = { key, lists, pages }
-      seen.current.set(key, shown)
-      setGot(shown)
-    },
-    [key, lists],
-  )
+  const loading = useRef(true)
+  const previousCache = useRef(cache)
+  const [revision, setRevision] = useState(0)
 
   // What comes after pages: the next page of the list still loading, or the next list's first.
   // null when everything has loaded.
@@ -66,44 +56,61 @@ export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, pass
   const load = useCallback(() => {
     const n = ++asked.current
     loading.current = true
-    const before = seen.current.get(key)
-    if (before) setGot(before)
+    const before = cache.get(key)
+    if (before || previousCache.current !== cache) setGot(before ?? null)
+    previousCache.current = cache
     ;(async () => {
       let pages: RoomPage[] = []
       for (;;) {
         const next = await after(pages)
-        if (!next) break
+        if (!next || n !== asked.current) break
         pages = next
-        if (pages.some((p) => p.rooms.length)) break
+        // If both sections were visible, refresh them together so the second doesn't blink out.
+        if (pages[pages.length - 1].next !== null) break
+        if (pages.length >= (before?.pages.length ?? 1) && pages.some((p) => p.rooms.length)) break
       }
       return pages
     })()
-      .then((pages) => n === asked.current && show(pages))
+      .then((pages) => {
+        if (n !== asked.current) return
+        const shown = { key, lists, pages }
+        cache.set(key, shown)
+        setGot(shown)
+      })
       .catch(() => n === asked.current && !before && setGot('failed'))
       .finally(() => {
         if (n === asked.current) loading.current = false
       })
-  }, [after, key, show])
-  useEffect(load, [load])
+  }, [after, cache, key, lists])
+  useLayoutEffect(() => {
+    load()
+    return () => {
+      asked.current++
+    }
+  }, [load, revision])
 
   const more = useCallback(() => {
     if (loading.current || !got || got === 'failed' || got.key !== key) return
     const n = asked.current
     loading.current = true
     after(got.pages)
-      .then((pages) => n === asked.current && pages && show(pages))
+      .then((pages) => {
+        if (n !== asked.current || !pages) return
+        const shown = { ...got, pages }
+        // A short first section can leave space for the next one on the first screen.
+        if (pages.length > got.pages.length && cache.get(key) === got) cache.set(key, shown)
+        setGot(shown)
+      })
       .catch(() => {})
       .finally(() => {
         if (n === asked.current) loading.current = false
       })
-  }, [got, key, after, show])
+  }, [got, key, after, cache])
 
-  // A jigsaw that was deleted goes from the lists without loading them again.
+  // Remove a deleted jigsaw immediately. Repeat any pending request that could bring it back.
   const drop = useCallback((id: string) => {
-    seen.current.clear()
-    // A pending page still includes the removed tile.
-    asked.current++
-    loading.current = false
+    cache.clear()
+    if (loading.current) setRevision((n) => n + 1)
     setGot((was) =>
       was && was !== 'failed'
         ? {
@@ -115,7 +122,7 @@ export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, pass
           }
         : was,
     )
-  }, [])
+  }, [cache])
 
   // Removing the last visible tile unmounts the canvas that normally asks for more.
   useLayoutEffect(() => {

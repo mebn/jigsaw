@@ -528,18 +528,6 @@ export function buildPuzzle({ cols, rows, width, height, shape, seed, longPieces
   return { w, h, S, pad: S * reachFor(shape), pieces, unit }
 }
 
-// For each line of piece p's outline, from one point to the next, which side (0 to 3: top, right,
-// bottom, left) it's on, plus 4 when that side is cut (not inside a long piece).
-export function sideCodes(p: Pick<Piece, 'sides' | 'inner'>): number[] {
-  const out: number[] = []
-  for (let s = 0; s < 4; s++) {
-    for (let k = p.sides[s]; k < p.sides[s + 1]; k++) out.push(s | (p.inner?.[s] ? 0 : 4))
-  }
-  // The line from the last point back to the first, which is the same point.
-  out.push(3 | 4)
-  return out
-}
-
 export function outlinePath(outline: ArrayLike<number>): Path2D {
   const p = new Path2D()
   p.moveTo(outline[0], outline[1])
@@ -550,13 +538,11 @@ export function outlinePath(outline: ArrayLike<number>): Path2D {
 
 // For drawing a cell of a long piece so its cells look like one piece: its outline pushed out a
 // little over the sides inside the piece (grow), so the cells overlap instead of leaving a hairline
-// between them. pts is its corners as x, y pairs, and code[k] the line from corner k to the next's
-// side code (see sideCodes()). Null for a cell that's a piece of its own.
+// between them. pts holds x, y pairs. code[k] gives the side (0 to 3) from point k to the
+// next, plus 4 when cut. Null for a cell that's a piece of its own.
 export function longPaths(p: Pick<Piece, 'outline' | 'sides' | 'inner'>, grow: number): LongPaths | null {
   if (!p.inner) return null
   const o = p.outline
-  // The corners, as x, y pairs, and for each line from one to the next which side it's on and
-  // whether that's a cut side (see sideCodes()).
   const pts = [o[0], o[1]]
   const code: number[] = []
   const to = (x: number, y: number, s: number, c: boolean) => {

@@ -1,10 +1,9 @@
 // Imperative canvas engine: rendering (with WebGPU, see gpu.ts), camera, dragging, rotation and snapping.
 import { buildPuzzle, gridOffset, mod4, neighbours, outlinePath, pack, packExtent, rot, scatter, unitCells } from './geometry.ts'
-import { SpriteBuilder, spriteCorners, spriteFormat } from './spriteBuilder.ts'
-import type { SpriteFormat } from './spriteBuilder.ts'
+import { spriteCorners, spriteFormat } from './sprites.ts'
+import type { SpriteFormat } from './sprites.ts'
 import { createGpu, PieceInstances, premul, RefInstances, TrayInstances } from './gpu.ts'
 import type { Box, PuzzleGeometry, PuzzleSpec } from './geometry.ts'
-import type { ShapePixels } from './sprites.ts'
 import type { Gpu, GpuOutline, Rgba } from './gpu.ts'
 import { clientId, newId } from './api.ts'
 import type { RoomSocket } from './api.ts'
@@ -547,8 +546,6 @@ const LIVE_MS = 16
 // The burst where two pieces join: how long it lasts, after waiting for the pieces to land.
 const POP_MS = 520
 const POP_DELAY = 80
-// How long a piece takes to fade in once its shape is ready, while a jigsaw opens.
-const FADE_IN_MS = 300
 const MAX_POPS = 12
 // Pieces held with a finger ride this far (screen px) above it, so the finger doesn't hide them.
 const TOUCH_LIFT = 72
@@ -736,11 +733,6 @@ export class Engine {
   order: number[]
   radius: number
   sprite: SpriteFormat
-  spriteBuilder: SpriteBuilder
-  sprites: (ShapePixels | true | undefined)[]
-  // Pieces fading in, with when their shape reached the GPU (see setSprite()).
-  fading = new Map<number, number>()
-  built: number
   refs: Ref[]
   refSel: string | null
   refDrag: RefDrag | null
@@ -841,8 +833,6 @@ export class Engine {
   posesDirty = true
   // Each pane's camera and place as last drawn (see viewsMoved()).
   drawnViews: number[] = []
-  // Pieces' shapes waiting to go to the GPU, sent together before the next frame (see setSprite()).
-  toUpload: { cell: number; shape: ShapePixels }[] = []
   // Each group's pieces, by group id (see regroup()).
   gm = new Map<number, Set<number>>()
   // A frame's work shared by its panes, see prepFrame().
@@ -994,12 +984,6 @@ export class Engine {
     this.sprite = spriteFormat(this.geo, n)
     const { w, h } = this.geo
     this.radius = Math.hypot(w / 2 + this.sprite.margin, h / 2 + this.sprite.margin)
-    // Per piece: its shape (see sprites.ts), made in the background, until it's on the GPU, and true
-    // after. The picture around it goes there in one go, see startGpu().
-    this.sprites = new Array(n)
-    this.built = 0
-    this.spriteBuilder = new SpriteBuilder(this.geo, this.sprite, (i) => !!this.sprites[i], (i, shape) => this.setSprite(i, shape), () => this.invalidate())
-
     // Reference images, shared by the room: { id, x, y, w, author } in world units (centre and width).
     this.refs = (refs || []).filter((r) => isFinite(r.x) && isFinite(r.y) && r.w > 0)
     this.refSel = null
@@ -1106,8 +1090,7 @@ export class Engine {
     this.ready = this.startGpu()
   }
 
-  // Starts WebGPU, puts every sprite made so far in its atlas and shows the GPU canvas. Sprites made
-  // later go there as they come, see setSprite().
+  // Submit the complete atlases before the first frame, so all pieces appear together.
   async startGpu(): Promise<void> {
     const { size: [spw, sph], levels, sc } = this.sprite
     const gpu = await createGpu(this.gpuEl, this.gpuTop, { cells: this.n, spw, sph, levels })
@@ -1125,27 +1108,10 @@ export class Engine {
       size: [this.room.width, this.room.height],
       uv: [1 / this.room.width, k / this.image.naturalHeight],
     })
-    const shapes: { cell: number; shape: ShapePixels }[] = []
-    this.sprites.forEach((shape, i) => {
-      if (shape === true || !shape) return
-      shapes.push({ cell: i, shape })
-      this.sprites[i] = true
-    })
-    gpu.uploadMany(shapes)
+    gpu.drawShapes(this.geo, sc)
     this.canvas.before(this.gpuEl)
     this.canvas.after(this.gpuTop)
     this.resize()
-  }
-
-  // A piece's shape (every mip level of it, see spriteShape()), sent to the GPU with the others that
-  // came before the next frame, or kept until the GPU is there.
-  setSprite(i: number, lv: ShapePixels) {
-    if (!this.sprites[i]) this.built++
-    this.sprites[i] = lv
-    if (!this.gpu) return
-    this.toUpload.push({ cell: i, shape: lv })
-    this.sprites[i] = true
-    this.fading.set(i, performance.now())
   }
 
   // ---- lifecycle ----------------------------------------------------------
@@ -1249,7 +1215,6 @@ export class Engine {
     for (const t of Object.values(this.out)) t.cancel()
     cancelAnimationFrame(this.raf)
     this.raf = -1
-    this.spriteBuilder.stop()
     this.gpu?.destroy()
     this.gpu = null
     this.gpuEl.remove()
@@ -5263,11 +5228,6 @@ export class Engine {
     let view = false
     let over = false
 
-    if (this.built < this.n && this.spriteBuilder.behind) {
-      this.spriteBuilder.buildSome(now + 12)
-      again = true
-    }
-
     if (this.camAnim) {
       const a = this.camAnim
       const was = this.pane
@@ -5439,10 +5399,6 @@ export class Engine {
     if (this.stepObjs(dt)) again = true
 
     if (this.pops.length) over = true
-    for (const [i, t0] of this.fading) {
-      if (now - t0 >= FADE_IN_MS) this.fading.delete(i)
-      else again = true
-    }
     for (const [key, s] of this.strokes) {
       if (this.inkAlpha(s, now) <= 0) this.strokes.delete(key)
       else over = true
@@ -5484,7 +5440,6 @@ export class Engine {
       this.rsway.size > 0 ||
       this.moving.size > 0 ||
       this.turns.size > 0 ||
-      this.fading.size > 0 ||
       this.lifts.size > 0 ||
       this.glides.size > 0
     )
@@ -5494,10 +5449,6 @@ export class Engine {
   draw() {
     const { ctx } = this
     const active = this.pane
-    if (this.gpu && this.toUpload.length) {
-      this.gpu.uploadMany(this.toUpload)
-      this.toUpload = []
-    }
     this.notes?.follow()
     if (this.dirty) {
       ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -5583,7 +5534,6 @@ export class Engine {
     }
     const gs = this.gStill
     gs.reset(n)
-    const now = performance.now()
     let trayed = 0
     let up = 0
     for (const i of this.order) {
@@ -5595,7 +5545,7 @@ export class Engine {
       const w = tag[i]
       if (w === base + 1) fr.up[up++] = i
       else if (w === base) fr.trayed[trayed++] = i
-      else if (this.sprites[i] === true) gs.put(i, this.qa, 1, this.qx, this.qy, this.fadeOf(i, now))
+      else gs.put(i, this.qa, 1, this.qx, this.qy)
     }
     fr.nTrayed = trayed
     fr.nUp = up
@@ -5663,12 +5613,11 @@ export class Engine {
     const gp = this.gPieces
     gp.reset(2 * this.n + 8)
     const lifted = this.lift?.set
-    const now = performance.now()
     // The pieces lying still in trays, where prepFrame() found them: those this view shows, from a list.
     const lying = (list: Int32Array, count: number) => {
       for (let k = 0; k < count; k++) {
         const i = list[k]
-        if (seen(fr.x[i], fr.y[i], R)) this.gpuPiece(i, fr.x[i], fr.y[i], fr.a[i], 1, v, now)
+        if (seen(fr.x[i], fr.y[i], R)) this.gpuPiece(i, fr.x[i], fr.y[i], fr.a[i], 1, v)
       }
     }
     // Trays lie above the pieces on the table (drawn from gStill), and the pieces in them above the
@@ -5698,7 +5647,7 @@ export class Engine {
       if (!this.lift || !!this.lift.tray !== tray) return
       this.liftPoses((i, x, y, a, s) => {
         drawn(i, x, y, a, s)
-        if (seen(x, y, R * s)) this.gpuPiece(i, x, y, a, s, v, now)
+        if (seen(x, y, R * s)) this.gpuPiece(i, x, y, a, s, v)
       })
     }
     // Pieces other players carry, grown a little as ours are.
@@ -5724,7 +5673,7 @@ export class Engine {
             this.qa += sa
           }
           drawn(i, this.qx, this.qy, this.qa, s)
-          if (seen(this.qx, this.qy, R * s)) this.gpuPiece(i, this.qx, this.qy, this.qa, s, v, now)
+          if (seen(this.qx, this.qy, R * s)) this.gpuPiece(i, this.qx, this.qy, this.qa, s, v)
         }
       }
     }
@@ -5758,7 +5707,8 @@ export class Engine {
           s = 1
         }
         const e = R * s * z
-        if (!seen(x, y, R * s) || !this.gpuPiece(i, x, y, a, s, v, now)) continue
+        if (!seen(x, y, R * s)) continue
+        this.gpuPiece(i, x, y, a, s, v)
         const X = sx(x)
         const Y = sy(y)
         box[0] = Math.min(box[0], X - e)
@@ -5855,19 +5805,10 @@ export class Engine {
   }
 
   // Adds piece i at (x, y), turned a and scaled s, to the frame's instances for view v, like a 2D
-  // drawImage with the transform (a b c d e f). False while its sprite isn't on the GPU yet.
-  gpuPiece(i: number, x: number, y: number, a: number, s: number, v: View, now = performance.now()) {
-    if (this.sprites[i] !== true) return false
+  // drawImage with the transform (a b c d e f).
+  gpuPiece(i: number, x: number, y: number, a: number, s: number, v: View) {
     const [px, py] = project(v, v.w, v.h, x, y)
-    this.gPieces.put(i, a, v.z * this.dpr * s, px * this.dpr, py * this.dpr, this.fadeOf(i, now))
-    return true
-  }
-
-  // How far piece i has faded in at the time now (ms), 0 to 1, eased.
-  fadeOf(i: number, now: number) {
-    const t0 = this.fading.size ? this.fading.get(i) : undefined
-    const k = t0 === undefined ? 1 : Math.min(1, (now - t0) / FADE_IN_MS)
-    return k * k * (3 - 2 * k)
+    this.gPieces.put(i, a, v.z * this.dpr * s, px * this.dpr, py * this.dpr)
   }
 
   // Where each lifted piece is drawn: fn(i, x, y, angle, scale). Lifted pieces grow a little,

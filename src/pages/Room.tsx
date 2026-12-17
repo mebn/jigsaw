@@ -6,7 +6,6 @@ import type { RoomSocket } from '../lib/api.ts'
 import type { PlayerRef, RefRow, RoomDetails } from '../../shared/protocol.ts'
 import { LIMITS } from '../../shared/protocol.ts'
 import { Engine } from '../lib/engine.ts'
-import { warmSprites } from '../lib/spriteBuilder.ts'
 import { warmGpu } from '../lib/gpu.ts'
 import { cursorColor } from '../lib/colors.ts'
 import { useApp } from '../lib/app.ts'
@@ -262,8 +261,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     })
     ;(async () => {
       try {
-        // The workers that cut the pieces and WebGPU start loading, and the picture with the jigsaw.
-        warmSprites()
+        // Start WebGPU and decode the picture while the room connects.
         warmGpu().catch(() => {})
         const image = new Image()
         image.src = api.imageUrl(id)

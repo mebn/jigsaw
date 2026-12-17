@@ -1,173 +1,206 @@
-// Works out every piece's shape (see sprites.ts) for a jigsaw: in a few workers when the browser can,
-// each given a run of pieces' outlines (packed, see packPieces()), and sent back as plain pixels for the GPU. Otherwise, or if
-// a worker fails, on the main thread, a slice of a frame at a time (see buildSome()).
-import { mipLevels, packPieces, shapeOutline, spriteShape, spriteSize } from './sprites.ts'
-import type { ShapePixels, SpriteJob, SpriteReply } from './sprites.ts'
+// Build every piece's signed distance field on the GPU. Each outline segment is one
+// instance, reused at every mip level. Each level measures distance in its own pixels
+// so the line and antialiasing stay sharp when the whole table fits on screen.
 import type { PuzzleGeometry } from './geometry.ts'
+import { SDF_R, shapeOutline } from './sprites.ts'
 
-// How a jigsaw's sprites are laid out, the same for every piece: how far a sprite reaches past its
-// grid cell (margin, world units), sprite pixels per world unit (sc), its size in pixels, its size
-// in world units and how many mip levels it has.
-export interface SpriteFormat {
-  margin: number
-  sc: number
-  size: [number, number]
-  world: [number, number]
+const SHAPE = /* wgsl */ `
+const R = ${SDF_R}.0;
+struct Level {
+  page: vec2f,
+  sprite: vec2f,
+  cell: vec2f,
+  perRow: u32,
+  sc: f32,
+}
+@group(0) @binding(0) var<uniform> u: Level;
+struct Edge {
+  @location(0) ends: vec4f,
+  @location(1) cell: u32,
+  @location(2) cut: f32,
+}
+fn origin(e: Edge) -> vec2f {
+  return vec2f(f32(e.cell % u.perRow), f32(e.cell / u.perRow)) * u.cell;
+}
+fn clip(p: vec2f) -> vec4f {
+  return vec4f(p / u.page * vec2f(2, -2) + vec2f(-1, 1), 0, 1);
+}
+
+// A triangle from the centre to each segment. Oppositely wound triangles cancel
+// in the stencil, including in the recesses under a tab.
+@vertex fn fan(e: Edge, @builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  let mid = origin(e) + u.sprite * 0.5;
+  let p = select(e.ends.xy, e.ends.zw, v == 2u);
+  return clip(mid + select(p * u.sc, vec2f(0), v == 0u));
+}
+
+struct Band {
+  @builtin(position) p: vec4f,
+  @location(0) @interpolate(flat) a: vec2f,
+  @location(1) @interpolate(flat) delta: vec2f,
+  @location(2) @interpolate(flat) cut: f32,
+}
+// Only shade a strip around the edge, clipped to this sprite even at the smallest level.
+@vertex fn band(e: Edge, @builtin(vertex_index) v: u32) -> Band {
+  let org = origin(e);
+  let a = u.sprite * 0.5 + e.ends.xy * u.sc;
+  let b = u.sprite * 0.5 + e.ends.zw * u.sc;
+  let lo = max(min(a, b) - R, vec2f(0));
+  let hi = min(max(a, b) + R, ceil(u.sprite));
+  let p = select(lo, hi, vec2<bool>((v & 1u) != 0u, v >= 2u));
+  return Band(clip(org + p), org + a, b - a, e.cut);
+}
+struct Distance {
+  @location(0) colour: vec4f,
+  @builtin(frag_depth) depth: f32,
+}
+// Depth keeps the nearest segment and its cut flag together. Red starts at zero
+// far outside and reaches 0.5 on the edge. Green suppresses seams inside long pieces.
+@fragment fn nearest(i: Band) -> Distance {
+  let q = i.p.xy - i.a;
+  let t = clamp(dot(q, i.delta) / max(dot(i.delta, i.delta), 1e-12), 0.0, 1.0);
+  let d = min(length(q - t * i.delta) / R, 1.0);
+  return Distance(vec4f(0.5 * (1.0 - d), i.cut, 0, 1), d);
+}
+
+// Subtract red from one wherever winding is nonzero, giving positive distances inside.
+@vertex fn full(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(select(-1.0, 3.0, v == 1u), select(-1.0, 3.0, v == 2u), 0, 1);
+}
+@fragment fn white() -> @location(0) vec4f { return vec4f(1); }
+`
+
+const STRIDE = 6
+const DEPTH = 'depth24plus-stencil8'
+
+export async function createShapePipelines(device: GPUDevice) {
+  const module = device.createShaderModule({ code: SHAPE })
+  const uniforms = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [uniforms] })
+  const buffers: GPUVertexBufferLayout[] = [{
+    arrayStride: STRIDE * 4, stepMode: 'instance',
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x4' },
+      { shaderLocation: 1, offset: 16, format: 'uint32' },
+      { shaderLocation: 2, offset: 20, format: 'float32' },
+    ],
+  }]
+  const format = 'rg8unorm'
+  const inside: GPUStencilFaceState = { compare: 'not-equal' }
+  const [wind, distance, sign] = await Promise.all([
+    device.createRenderPipelineAsync({
+      layout,
+      vertex: { module, entryPoint: 'fan', buffers },
+      fragment: { module, entryPoint: 'white', targets: [{ format, writeMask: 0 }] },
+      depthStencil: {
+        format: DEPTH, depthWriteEnabled: false, depthCompare: 'always',
+        stencilFront: { passOp: 'increment-wrap' }, stencilBack: { passOp: 'decrement-wrap' },
+      },
+    }),
+    device.createRenderPipelineAsync({
+      layout,
+      vertex: { module, entryPoint: 'band', buffers },
+      primitive: { topology: 'triangle-strip' },
+      fragment: { module, entryPoint: 'nearest', targets: [{ format }] },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      layout,
+      vertex: { module, entryPoint: 'full' },
+      fragment: { module, entryPoint: 'white', targets: [{
+        format, writeMask: GPUColorWrite.RED,
+        blend: { color: { operation: 'subtract', srcFactor: 'one', dstFactor: 'one' }, alpha: {} },
+      }] },
+      depthStencil: {
+        format: DEPTH, depthWriteEnabled: false, depthCompare: 'always',
+        stencilFront: inside, stencilBack: inside,
+      },
+    }),
+  ])
+  return { uniforms, wind, distance, sign }
+}
+
+export type ShapePipelines = Awaited<ReturnType<typeof createShapePipelines>>
+
+export interface CellLayout {
+  cw: number
+  ch: number
+  perRow: number
+  perPage: number
   levels: number
 }
 
-export function spriteFormat(geo: PuzzleGeometry, n: number): SpriteFormat {
-  const { w, h, S, pad } = geo
-  const margin = pad + S * 0.12
-  // All the sprites together come to about 16 million pixels, at most 2 and at least 0.35 per unit.
-  const area = n * (w + 2 * margin) * (h + 2 * margin)
-  const sc = Math.min(2, Math.max(0.35, Math.sqrt(16e6 / area)))
-  const size = spriteSize(geo, margin, sc)
-  return { margin, sc, size, world: [size[0] / sc, size[1] / sc], levels: mipLevels(size) }
-}
-
-// Every piece's four corners in its sprite, for the GPU to keep them sharp (see PIECE in gpu.ts):
-// per corner, its place in sprite pixels and the outward normals of the sides into and out of it,
-// and whether both those sides are cut (not inside a long piece).
-export function spriteCorners(geo: PuzzleGeometry, { sc, size: [spw, sph] }: SpriteFormat) {
-  const out = new Float32Array(geo.pieces.length * 32)
-  const normal = (ax: number, ay: number, bx: number, by: number) => {
-    const l = Math.hypot(bx - ax, by - ay) || 1
-    return [(by - ay) / l, -(bx - ax) / l]
-  }
-  for (const p of geo.pieces) {
-    const o = p.outline
-    const last = o.length / 2 - 1
-    for (let s = 0; s < 4; s++) {
-      const at = p.sides[s]
-      const before = at > 0 ? at - 1 : last - 1
-      const vx = o[at * 2]
-      const vy = o[at * 2 + 1]
-      const n1 = normal(o[before * 2], o[before * 2 + 1], vx, vy)
-      const n2 = normal(vx, vy, o[at * 2 + 2], o[at * 2 + 3])
-      const sharp = !p.inner || (!p.inner[s] && !p.inner[(s + 3) % 4])
-      out.set([vx * sc + spw / 2, vy * sc + sph / 2, n1[0], n1[1], n2[0], n2[1], sharp ? 1 : 0, 0], p.i * 32 + s * 8)
+export function drawShapes(
+  device: GPUDevice, pipes: ShapePipelines, atlas: GPUTexture,
+  { cw, ch, perRow, perPage, levels }: CellLayout, [w, h]: readonly number[], geo: PuzzleGeometry, sc: number,
+) {
+  const paths = geo.pieces.map((p) => shapeOutline(p, geo))
+  const count = paths.reduce((n, path) => n + path.pts.length / 2 - 1, 0)
+  const edges = device.createBuffer({ size: count * STRIDE * 4, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true })
+  const data = new Float32Array(edges.getMappedRange())
+  const cells = new Uint32Array(data.buffer)
+  const starts: number[] = []
+  let at = 0
+  paths.forEach(({ pts, code }, i) => {
+    const cell = i % perPage
+    if (!cell) starts.push(at / STRIDE)
+    for (let j = 0; j + 3 < pts.length; j += 2) {
+      data[at++] = pts[j]
+      data[at++] = pts[j + 1]
+      data[at++] = pts[j + 2]
+      data[at++] = pts[j + 3]
+      cells[at++] = cell
+      data[at++] = !code || (code[j / 2] & 4) ? 1 : 0
     }
-  }
-  return out
-}
+  })
+  starts.push(count)
+  edges.unmap()
 
-// At most this many workers, however many cores there are.
-const SPRITE_WORKERS = 8
-// The workers, kept from one jigsaw to the next so they're ready at once, and a count that tells one
-// jigsaw's job from the next.
-const pool: Worker[] = []
-let lastJob = 0
-const workerCount = () => Math.max(1, Math.min(SPRITE_WORKERS, (navigator.hardwareConcurrency || 2) - 1))
-const canUseWorkers = () => typeof Worker === 'function' && typeof OffscreenCanvas === 'function'
-
-// Starts the sprite workers ahead of time, so they're loaded by the time a jigsaw needs them.
-export function warmSprites() {
-  if (!canUseWorkers()) return
-  try {
-    while (pool.length < workerCount()) pool.push(new Worker(new URL('./sprites.worker.ts', import.meta.url), { type: 'module' }))
-  } catch {
-    // Started when they're needed instead, or not at all.
-  }
-}
-
-// Ends workers that failed, or are still busy with a jigsaw that's gone.
-function dropWorkers(workers: Worker[]) {
-  for (const w of workers) {
-    w.terminate()
-    const k = pool.indexOf(w)
-    if (k >= 0) pool.splice(k, 1)
-  }
-}
-
-export class SpriteBuilder {
-  private geo: PuzzleGeometry
-  private format: SpriteFormat
-  private done: (i: number, shape: ShapePixels) => void
-  private changed: () => void
-  // Whether piece i has a shape yet.
-  private has: (i: number) => boolean
-  private next = 0
-  private ctx: CanvasRenderingContext2D | null = null
-  // The workers on this jigsaw, while they're still sending shapes.
-  private workers: Worker[] | null = null
-
-  // done(i, shape) gets each piece's shape as it comes; changed() is called when some came from a
-  // worker, or the workers stopped.
-  constructor(geo: PuzzleGeometry, format: SpriteFormat, has: (i: number) => boolean, done: (i: number, shape: ShapePixels) => void, changed: () => void) {
-    this.geo = geo
-    this.format = format
-    this.has = has
-    this.done = done
-    this.changed = changed
-    this.startWorkers()
-  }
-
-  // Whether the main thread has shapes to work out (see buildSome()).
-  get behind() {
-    return !this.workers && this.next < this.geo.pieces.length
-  }
-
-  private startWorkers() {
-    if (!canUseWorkers()) return
-    warmSprites()
-    const n = this.geo.pieces.length
-    const parts = Math.min(pool.length, Math.ceil(n / 100))
-    if (!parts) return
-    const job = ++lastJob
-    const workers = pool.slice(0, parts)
-    let left = parts
-    this.workers = workers
-    // When all are done, or one fails: the main thread works out whatever is still missing.
-    const stop = (failed: boolean) => {
-      if (this.workers !== workers) return
-      this.workers = null
-      if (failed) dropWorkers(workers)
-      this.changed()
-    }
-    const { size, sc, levels } = this.format
-    const per = Math.ceil(n / parts)
-    workers.forEach((worker, part) => {
-      worker.onmessage = ({ data }: MessageEvent<SpriteReply>) => {
-        if (this.workers !== workers || data.job !== job) return
-        if (data.kind === 'front') {
-          for (const { i, shape } of data.items) this.done(i, shape)
-          this.changed()
-        } else if (data.kind === 'done') {
-          if (!--left) stop(false)
-        } else {
-          console.warn('Piece shapes are worked out on the page instead:', data.message)
-          stop(true)
-        }
-      }
-      worker.onerror = () => stop(true)
-      const pieces = packPieces(this.geo.pieces, part * per, Math.min(n, (part + 1) * per))
-      const transfer = [pieces.outlines.buffer, pieces.starts.buffer, pieces.sides.buffer, pieces.inner.buffer]
-      worker.postMessage({ job, size, sc, levels, S: this.geo.S, pieces } satisfies SpriteJob, transfer)
+  // Discard depth and stencil after each pass. All pages reuse the same scratch texture.
+  const scratch = device.createTexture({
+    size: [atlas.width, atlas.height], mipLevelCount: levels, format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  })
+  const stride = Math.max(32, device.limits.minUniformBufferOffsetAlignment)
+  const params = device.createBuffer({ size: levels * stride, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true })
+  const bytes = params.getMappedRange()
+  const groups = Array.from({ length: levels }, (_, l) => {
+    const offset = l * stride
+    const f = 1 / (1 << l)
+    new Float32Array(bytes, offset, 8).set([atlas.width * f, atlas.height * f, w * f, h * f, cw * f, ch * f, 0, sc * f])
+    new Uint32Array(bytes, offset, 8)[6] = perRow
+    return device.createBindGroup({
+      layout: pipes.uniforms, entries: [{ binding: 0, resource: { buffer: params, offset, size: 32 } }],
+    })
+  })
+  params.unmap()
+  const enc = device.createCommandEncoder()
+  for (let z = 0; z + 1 < starts.length; z++) {
+    const first = starts[z]
+    const n = starts[z + 1] - first
+    groups.forEach((group, l) => {
+      const view: GPUTextureViewDescriptor = { dimension: '2d', baseMipLevel: l, mipLevelCount: 1, arrayLayerCount: 1 }
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: atlas.createView({ ...view, baseArrayLayer: z }), loadOp: 'clear', storeOp: 'store', clearValue: [0, 1, 0, 0],
+        }],
+        depthStencilAttachment: {
+          view: scratch.createView(view), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard',
+          stencilClearValue: 0, stencilLoadOp: 'clear', stencilStoreOp: 'discard',
+        },
+      })
+      pass.setBindGroup(0, group)
+      pass.setVertexBuffer(0, edges)
+      pass.setPipeline(pipes.wind)
+      pass.draw(3, n, 0, first)
+      pass.setPipeline(pipes.distance)
+      pass.draw(4, n, 0, first)
+      pass.setPipeline(pipes.sign)
+      pass.draw(3)
+      pass.end()
     })
   }
-
-  // Works out shapes on the main thread until the deadline (ms, as performance.now()).
-  buildSome(until: number) {
-    const n = this.geo.pieces.length
-    if (this.next < n) this.ctx ??= makeCanvas(...this.format.size).getContext('2d', { willReadFrequently: true })
-    while (this.next < n && performance.now() < until) {
-      const i = this.next++
-      if (this.has(i)) continue
-      this.done(i, spriteShape(this.ctx!, this.format.sc, shapeOutline(this.geo.pieces[i], this.geo), this.format.levels))
-    }
-  }
-
-  // The jigsaw is gone: workers still busy with it are ended.
-  stop() {
-    if (this.workers) dropWorkers(this.workers)
-    this.workers = null
-  }
-}
-
-function makeCanvas(w: number, h: number) {
-  const c = document.createElement('canvas')
-  c.width = w
-  c.height = h
-  return c
+  device.queue.submit([enc.finish()])
+  edges.destroy()
+  params.destroy()
+  scratch.destroy()
 }

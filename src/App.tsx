@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { preload } from 'react-dom'
 import Gallery, { GALLERY_OUT_MS } from './pages/Rooms.tsx'
 import Tooltips from './components/Tooltips.tsx'
 import AccountPrompt from './components/Account.tsx'
@@ -14,14 +15,17 @@ import { useNotch } from './lib/fullscreen.ts'
 import { navigate, isGallery, paths, roomOf, takeLinkLogin, usePath } from './lib/router.ts'
 import { setSound, soundOn } from './lib/sound.ts'
 import { lastRoom, store } from './lib/storage.ts'
+import type { RoomListCache } from './lib/roomLists.ts'
 
 const linkLogin = takeLinkLogin()
 
 // A jigsaw's page is loaded on its own. Opening anywhere but the jigsaws page, which goes to a
 // jigsaw, it starts loading at once; on the jigsaws page, ahead of time (see Rooms.tsx).
 const loadRoom = () => import('./pages/Room.tsx')
-const Room = lazy(loadRoom)
-if (!isGallery(window.location.pathname)) loadRoom().catch(() => {})
+if (!isGallery(window.location.pathname)) {
+  import('./lib/gpu.ts').then((gpu) => gpu.warmGpu()).catch(() => {})
+  loadRoom().catch(() => {})
+}
 
 interface Prompt {
   mode: AccountMode
@@ -100,6 +104,19 @@ export default function App() {
   const arrived = useCallback(() => setArriving(null), [])
   const [galleryShown, galleryClosing] = useLinger(onGallery || !!arriving, GALLERY_OUT_MS)
   const shownRoom = roomId || leaving
+  // Start the picture alongside the code. Mount as soon as the import resolves, without
+  // waiting for React's minimum display time for a blank Suspense fallback.
+  if (roomId) preload(api.imageUrl(roomId), { as: 'image', fetchPriority: 'high' })
+  const [Room, setRoom] = useState<typeof import('./pages/Room.tsx').default | null>(null)
+  useEffect(() => {
+    if (!shownRoom || Room) return
+    loadRoom().then(
+      (page) => setRoom(() => page.default),
+      () => {
+        if (roomOf(window.location.pathname) === shownRoom) navigate(paths.rooms, true)
+      },
+    )
+  }, [shownRoom, Room])
   const [theme, toggleTheme] = useTheme()
   // Windows and toolbars keep below a MacBook's notch in fullscreen.
   const notch = useNotch()
@@ -123,6 +140,8 @@ export default function App() {
     })
   }, [])
   const [player, setPlayerState] = useState(readPlayer)
+  // Keep the gallery's first pages while playing, only for this login.
+  const roomLists = useMemo<RoomListCache>(() => new Map(), [player?.passphrase])
   const playerRef = useRef(player)
   const [prompt, setPrompt] = useState<Prompt | null>(null)
   const savePlayer = useCallback((p: PlayerLogin | null) => {
@@ -245,12 +264,10 @@ export default function App() {
   return (
     <AppCtx.Provider value={ctx}>
       <Tooltips />
-      {shownRoom && (
-        <Suspense fallback={null}>
-          <Room key={shownRoom} id={shownRoom} leaving={!roomId} arriving={arriving === shownRoom} onArrived={arrived} />
-        </Suspense>
+      {shownRoom && Room && (
+        <Room key={shownRoom} id={shownRoom} leaving={!roomId} arriving={arriving === shownRoom} onArrived={arrived} />
       )}
-      {galleryShown && <Gallery here={onGallery} closing={galleryClosing} newOpen={path === paths.new} />}
+      {galleryShown && <Gallery here={onGallery} closing={galleryClosing} newOpen={path === paths.new} cache={roomLists} />}
       {prompt && (
         <AccountPrompt
           key={prompt.mode}

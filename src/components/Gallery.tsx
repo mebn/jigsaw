@@ -61,11 +61,10 @@ export interface Placed {
   y: number
   w: number
   h: number
-  // Its caption's height.
+  // The caption measured for this column, and its height.
+  lines: ReturnType<typeof infoLines>
   cap: number
   depth: number
-  // Its place in the list, for coming in one after another.
-  i: number
 }
 
 // How tall a jigsaw's picture is in a column col wide: as its shape, within reason.
@@ -114,9 +113,10 @@ function layout(sections: Section[], minCol: number, maxCol: number, gap: number
     s.rooms.forEach((r, j) => {
       const c = j < heights.length ? j : heights.indexOf(Math.min(...heights))
       const h = tallness(r, col)
-      const cap = CAPTION_TOP + infoLines(r, col).length * CAPTION_LINE
+      const lines = infoLines(r, col)
+      const cap = CAPTION_TOP + lines.length * CAPTION_LINE
       const i = placed.length
-      placed.push({ r, x: left + c * step, y: heights[c], w: col, h, cap, depth: 0.4 + ((i * 7) % 10) / 10, i })
+      placed.push({ r, x: left + c * step, y: heights[c], w: col, h, lines, cap, depth: 0.4 + ((i * 7) % 10) / 10 })
       heights[c] += h + cap + gap
     })
     bottom = Math.max(top + HEADING, ...heights) - gap
@@ -205,11 +205,14 @@ export const Canvas = memo(function Canvas({
       const sx = ox + x
       const sy = oy + y
       const hidden = sx > vw + 40 || sy > vh + 40 || sx + p.w < -40 || sy + p.h + p.cap < -40
-      // Its picture loads once it's within a screen of being seen.
+      // Prioritise pictures on screen over the next screen's worth loaded ahead.
       if (!loaded.current.has(cell) && sy < 2 * vh && sy + p.h + p.cap > -vh) {
         loaded.current.add(cell)
         const img = cell.querySelector<HTMLImageElement>('img[data-src]')
-        if (img && !img.getAttribute('src')) img.src = img.dataset.src!
+        if (img?.dataset.src) {
+          img.fetchPriority = sy < vh && sy + p.h > 0 ? 'high' : 'auto'
+          img.src = img.dataset.src
+        }
       }
       let was = shown.current.get(cell)
       if (!was) {

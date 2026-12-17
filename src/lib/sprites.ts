@@ -1,13 +1,7 @@
-// Piece sprites. Each piece has a cell in two atlases on the GPU, with smaller copies of either in
-// their mip levels for drawing zoomed out (see gpu.ts):
-// - color: the picture around the piece, not cut to its outline, which the GPU draws itself, its
-//   copies halved on the GPU,
-// - shape: in red, the distance to the outline (see SDF_R); in green, whether the nearest side is
-//   cut (not inside a long piece). Worked out here, in sprites.worker.ts or on the main thread, for
-//   every mip level at that level's own size: a halved copy would only reach half as far from the
-//   outline in its own pixels, so zoomed far out the edge would come out jagged.
-// The GPU cuts the piece out of color with shape's distance, and draws the line along its cut sides
-// from it, so both stay sharp however far the sprite is zoomed in or out.
+// The GPU builds a colour atlas and an outline distance atlas with matching mip levels.
+// See spriteBuilder.ts for the shape passes and gpu.ts for how the two are sampled.
+import { longPaths } from './geometry.ts'
+import type { Piece, PuzzleGeometry } from './geometry.ts'
 
 // How many mip levels a sprite of size [w, h] gets: the sprite and its halved copies, at least
 // [full, 1/2, 1/4, 1/8], and more for big sprites (jigsaws with few pieces), down to about 16 pixels.
@@ -19,83 +13,6 @@ export function mipLevels([w, h]: readonly number[]): number {
 // far outside, 255 this far inside, and the outline is half way.
 export const SDF_R = 6
 
-import { longPaths, sideCodes } from './geometry.ts'
-import type { Piece, PuzzleGeometry } from './geometry.ts'
-
-// What a piece's shape is made from (see shapeOutline()).
-interface ShapeOutline {
-  pts: Float64Array
-  codes: Uint8Array
-}
-
-// One mip level of a piece's shape as pixels, two bytes each (see spriteShape()), w by h.
-interface ShapeLevel {
-  w: number
-  h: number
-  data: Uint8Array
-}
-// A piece's shape, every mip level from the full size down.
-export type ShapePixels = ShapeLevel[]
-
-// A 2D context to work out shapes on: a canvas's on the main thread, an offscreen one in a worker.
-type ShapeContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
-
-// What sprites.worker.ts is sent: a job's number, the sprite size [w, h] in pixels, sprite pixels
-// per world unit, how many mip levels (see mipLevels()), the grid's short side S and the pieces to
-// work out (see packPieces()).
-export interface SpriteJob {
-  job: number
-  size: [number, number]
-  sc: number
-  levels: number
-  S: number
-  pieces: PackedPieces
-}
-
-// A run of pieces, from first on, as a worker is sent them: their outlines one after another,
-// where each starts in outlines (in floats, one more for the end), their sides (five each, see
-// Piece) and, four each, which sides are inside a long piece (1), or 2 for a piece of its own.
-export interface PackedPieces {
-  first: number
-  outlines: Float32Array
-  starts: Int32Array
-  sides: Int32Array
-  inner: Uint8Array
-}
-
-// Packs pieces[from] to pieces[to - 1] to send to a worker, in a few arrays rather than one object
-// each.
-export function packPieces(pieces: readonly Piece[], from: number, to: number): PackedPieces {
-  const count = Math.max(0, to - from)
-  const starts = new Int32Array(count + 1)
-  for (let k = 0; k < count; k++) starts[k + 1] = starts[k] + pieces[from + k].outline.length
-  const outlines = new Float32Array(starts[count])
-  const sides = new Int32Array(count * 5)
-  const inner = new Uint8Array(count * 4)
-  for (let k = 0; k < count; k++) {
-    const p = pieces[from + k]
-    outlines.set(p.outline, starts[k])
-    for (let s = 0; s < 5; s++) sides[k * 5 + s] = p.sides[s]
-    for (let s = 0; s < 4; s++) inner[k * 4 + s] = p.inner ? (p.inner[s] ? 1 : 0) : 2
-  }
-  return { first: from, outlines, starts, sides, inner }
-}
-
-// The k-th of packed pieces again, as much of it as shapeOutline() needs.
-export function unpackPiece({ outlines, starts, sides, inner }: PackedPieces, k: number): Pick<Piece, 'outline' | 'sides' | 'inner'> {
-  return {
-    outline: outlines.subarray(starts[k], starts[k + 1]),
-    sides: Array.from(sides.subarray(k * 5, k * 5 + 5)),
-    inner: inner[k * 4] === 2 ? undefined : Array.from(inner.subarray(k * 4, k * 4 + 4), (v) => v === 1),
-  }
-}
-
-// What sprites.worker.ts posts back.
-export type SpriteReply =
-  | { job: number; kind: 'front'; items: { i: number; shape: ShapePixels }[] }
-  | { job: number; kind: 'done' }
-  | { job: number; kind: 'fail'; message: string }
-
 // How far a cell of a long piece reaches over its inner sides, in units of the short side, so its
 // cells overlap a little and no hairline shows between them.
 const GROW = 0.02
@@ -105,100 +22,55 @@ export function spriteSize({ w, h }: Pick<PuzzleGeometry, 'w' | 'h'>, margin: nu
   return [Math.ceil((w + 2 * margin) * sc), Math.ceil((h + 2 * margin) * sc)]
 }
 
-// What piece p's shape is made from, in arrays of their own that can be sent to a worker: pts, the
-// corners of its outline (pushed out over the inner sides of a long piece) as x, y pairs, and codes,
-// each line's (from one corner to the next) side code.
-export function shapeOutline(p: Pick<Piece, 'outline' | 'sides' | 'inner'>, geo: Pick<PuzzleGeometry, 'S'>): ShapeOutline {
-  const long = longPaths(p, geo.S * GROW)
-  return {
-    pts: long ? Float64Array.from(long.pts) : Float64Array.from(p.outline),
-    codes: Uint8Array.from(long ? long.code : sideCodes(p)),
-  }
+// The paths used by both the GPU and timelapse. Only long pieces need different
+// coordinates and a record of which segments are internal (bit 4 clear).
+export function shapeOutline(p: Piece, geo: PuzzleGeometry) {
+  return longPaths(p, geo.S * GROW) ?? { pts: p.outline, code: null }
 }
 
-// A piece's shape, two bytes a pixel, red and green (see the top of this file), from its outline
-// (see shapeOutline()), for each of levels mip levels. ctx: a sprite sized canvas with
-// willReadFrequently; sc: sprite pixels per world unit at full size.
-export function spriteShape(ctx: ShapeContext, sc: number, { pts, codes }: ShapeOutline, levels: number): ShapePixels {
-  const path = new Path2D()
-  path.moveTo(pts[0], pts[1])
-  for (let k = 2; k < pts.length; k += 2) path.lineTo(pts[k], pts[k + 1])
-  path.closePath()
-  const { width, height } = ctx.canvas
-  const out: ShapePixels = []
-  // Level l lines up with the GPU's halved copies of the picture: its pixel x covers the full size
-  // pixels x * 2^l to (x + 1) * 2^l.
-  for (let l = 0; l < levels; l++) {
-    const f = 1 / (1 << l)
-    const w = Math.ceil(width * f)
-    const h = Math.ceil(height * f)
-    out.push({ w, h, data: shapeData(ctx, sc * f, path, pts, codes, w, h, (width / 2) * f, (height / 2) * f) })
-  }
-  return out
+// How a jigsaw's sprites are laid out, the same for every piece: how far a sprite reaches past its
+// grid cell (margin, world units), sprite pixels per world unit (sc), its size in pixels, its size
+// in world units and how many mip levels it has.
+export interface SpriteFormat {
+  margin: number
+  sc: number
+  size: [number, number]
+  world: [number, number]
+  levels: number
 }
 
-// See spriteShape(): one level, w by h pixels in the canvas's top left corner, the piece's middle at
-// (ox, oy) and sc pixels per world unit. path is the outline as a Path2D, to fill to tell inside
-// from out.
-function shapeData(ctx: ShapeContext, sc: number, path: Path2D, pts: Float64Array, codes: Uint8Array, W: number, H: number, ox: number, oy: number) {
-  // Which pixels are inside.
-  ctx.setTransform(1, 0, 0, 1, 0, 0)
-  ctx.clearRect(0, 0, W, H)
-  ctx.setTransform(sc, 0, 0, sc, ox, oy)
-  ctx.fillStyle = '#000'
-  ctx.fill(path)
-  const px = ctx.getImageData(0, 0, W, H).data
+export function spriteFormat(geo: PuzzleGeometry, n: number): SpriteFormat {
+  const { w, h, S, pad } = geo
+  const margin = pad + S * 0.12
+  // All the sprites together come to about 16 million pixels, at most 2 and at least 0.35 per unit.
+  const area = n * (w + 2 * margin) * (h + 2 * margin)
+  const sc = Math.min(2, Math.max(0.35, Math.sqrt(16e6 / area)))
+  const size = spriteSize(geo, margin, sc)
+  return { margin, sc, size, world: [size[0] / sc, size[1] / sc], levels: mipLevels(size) }
+}
 
-  // The distance from each pixel's middle to the outline, only near it: each side's segment updates
-  // the pixels within SDF_R of it. Kept squared until the end, which is much quicker.
-  const R = SDF_R
-  const dist = new Float32Array(W * H).fill(R * R)
-  const side = new Uint8Array(W * H).fill(4)
-  const n = pts.length / 2
-  for (let k = 0; k < n; k++) {
-    const code = k < codes.length ? codes[k] : 4
-    const ax = pts[k * 2] * sc + ox
-    const ay = pts[k * 2 + 1] * sc + oy
-    const bx = pts[((k + 1) % n) * 2] * sc + ox
-    const by = pts[((k + 1) % n) * 2 + 1] * sc + oy
-    const dx = bx - ax
-    const dy = by - ay
-    const il = 1 / (dx * dx + dy * dy || 1)
-    const sx0 = Math.min(ax, bx)
-    const sx1 = Math.max(ax, bx)
-    const sy0 = Math.min(ay, by)
-    const sy1 = Math.max(ay, by)
-    const gy0 = Math.max(0, Math.floor(sy0 - R))
-    const gy1 = Math.min(H - 1, Math.ceil(sy1 + R))
-    for (let y = gy0; y <= gy1; y++) {
-      const cy = y + 0.5
-      const qy = cy - ay
-      // Only the part of the row within R of the segment's box can be within R of the segment.
-      const oy = cy < sy0 ? sy0 - cy : cy > sy1 ? cy - sy1 : 0
-      if (oy >= R) continue
-      const reach = Math.sqrt(R * R - oy * oy)
-      const gx0 = Math.max(0, Math.floor(sx0 - reach - 0.5))
-      const gx1 = Math.min(W - 1, Math.ceil(sx1 + reach - 0.5))
-      for (let x = gx0; x <= gx1; x++) {
-        const qx = x + 0.5 - ax
-        const t = Math.min(1, Math.max(0, (qx * dx + qy * dy) * il))
-        const ex = qx - t * dx
-        const ey = qy - t * dy
-        const d = ex * ex + ey * ey
-        const at = y * W + x
-        if (d < dist[at]) {
-          dist[at] = d
-          side[at] = code
-        }
-      }
+// Every piece's four corners in its sprite, for the GPU to keep them sharp (see PIECE in gpu.ts):
+// per corner, its place in sprite pixels and the outward normals of the sides into and out of it,
+// and whether both those sides are cut (not inside a long piece).
+export function spriteCorners(geo: PuzzleGeometry, { sc, size: [spw, sph] }: SpriteFormat) {
+  const out = new Float32Array(geo.pieces.length * 32)
+  const normal = (ax: number, ay: number, bx: number, by: number) => {
+    const l = Math.hypot(bx - ax, by - ay) || 1
+    return [(by - ay) / l, -(bx - ax) / l]
+  }
+  for (const p of geo.pieces) {
+    const o = p.outline
+    const last = o.length / 2 - 1
+    for (let s = 0; s < 4; s++) {
+      const at = p.sides[s]
+      const before = at > 0 ? at - 1 : last - 1
+      const vx = o[at * 2]
+      const vy = o[at * 2 + 1]
+      const n1 = normal(o[before * 2], o[before * 2 + 1], vx, vy)
+      const n2 = normal(vx, vy, o[at * 2 + 2], o[at * 2 + 3])
+      const sharp = !p.inner || (!p.inner[s] && !p.inner[(s + 3) % 4])
+      out.set([vx * sc + spw / 2, vy * sc + sph / 2, n1[0], n1[1], n2[0], n2[1], sharp ? 1 : 0, 0], p.i * 32 + s * 8)
     }
   }
-  const out = new Uint8Array(W * H * 2)
-  for (let at = 0; at < W * H; at++) {
-    const d = px[at * 4 + 3] >= 128 ? Math.sqrt(dist[at]) : -Math.sqrt(dist[at])
-    out[at * 2] = Math.round((0.5 + d / (2 * R)) * 255)
-    out[at * 2 + 1] = side[at] & 4 ? 255 : 0
-  }
-  ctx.setTransform(1, 0, 0, 1, 0, 0)
   return out
 }
