@@ -317,6 +317,7 @@ button {
 /* ---- name prompt ---- */
 
 .modal-bg {
+  outline: none;
   position: fixed;
   inset: 0;
   z-index: 100;
@@ -1290,6 +1291,16 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .stage {
   height: min(66dvh, 640px);
 }
+/* Leave room for piece count, shape and privacy on laptop screens. */
+@media (min-width: 641px) {
+  .stage {
+    height: clamp(196px, calc(100dvh - 490px - var(--notch)), 640px);
+  }
+  .new-sheet .create,
+  .new-sheet .create-side {
+    gap: clamp(14px, calc(10dvh - 52px), 28px);
+  }
+}
 .stage.has {
   border: 0;
   background: var(--canvas);
@@ -1507,20 +1518,12 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .room canvas.gpu.top {
   z-index: 4;
 }
-/* Split screen: notes show in the first pane only (top left), see the engine. */
+/* Each view clips its notes without scrolling when an editor gets focus. */
 .notes-clip {
-  display: contents;
-}
-.room.split .notes-clip {
   position: absolute;
-  inset: 0 calc(100% - var(--cut-x, 50%)) 0 0;
   z-index: 4;
-  display: block;
-  overflow: hidden;
+  overflow: clip;
   pointer-events: none;
-}
-.room.split-4 .notes-clip {
-  bottom: calc(100% - var(--cut-y, 50%));
 }
 /* The line between the panes, over everything on the table, dragged to resize them (see
    SplitLines). Its ::before is a wider strip to grab it by. */
@@ -1573,6 +1576,9 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   pointer-events: none;
 }
 .tip {
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   position: absolute;
   top: 0;
   left: 0;
@@ -1675,6 +1681,9 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   background: var(--hover);
 }
 .play-tools .icon-btn {
+  cursor: pointer;
+}
+.play-tools .place-btn {
   cursor: grab;
   touch-action: none;
 }
@@ -2069,6 +2078,14 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 .player-dots li:nth-child(5) {
   z-index: 1;
+}
+.player-dots li:is(:hover, :focus-within) {
+  z-index: 6;
+}
+@media (min-width: 641px) and (max-width: 720px) {
+  .player-dots li:nth-child(n + 5) {
+    display: none;
+  }
 }
 .player-btn {
   display: block;
@@ -3242,7 +3259,14 @@ button.link:hover {
     transform: translateX(-4px);
   }
 }
+.context-menu.board-menu {
+  width: min(270px, calc(100vw - 8px));
+}
+.context-menu.board-menu:focus {
+  outline: none;
+}
 .context-menu kbd {
+  white-space: nowrap;
   color: var(--muted);
   font:
     600 11px/1 ui-sans-serif,
@@ -3255,11 +3279,11 @@ button.link:hover {
   display: inline-flex;
 }
 .icon-btn.split-arrow {
-  width: 14px;
+  width: 22px;
   margin-left: -1px;
   color: var(--muted);
 }
-.icon-btn.split-arrow svg {
+.room .float .icon-btn.split-arrow svg {
   width: 12px;
   height: 12px;
   transition: transform 0.15s;

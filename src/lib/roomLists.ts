@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.ts'
 import type { RoomListKind, RoomPage, RoomSort } from '../../shared/protocol.ts'
 import type { Section } from '../components/Gallery.tsx'
@@ -30,11 +30,11 @@ export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, pass
   // What each set of lists in each order had last, by key, for this player.
   const key = `${lists.map((l) => l.kind).join()} ${sort}`
   const seen = useRef(new Map<string, Shown>())
-  const seenFor = useRef(passphrase)
-  if (seenFor.current !== passphrase) {
-    seenFor.current = passphrase
+  useLayoutEffect(() => {
     seen.current.clear()
-  }
+    asked.current++
+    setGot(null)
+  }, [passphrase])
   const show = useCallback(
     (pages: RoomPage[]) => {
       const shown = { key, lists, pages }
@@ -49,12 +49,15 @@ export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, pass
   const after = useCallback(
     async (pages: RoomPage[]): Promise<RoomPage[] | null> => {
       const k = pages.length - 1
-      if (k >= 0 && pages[k].next !== null) {
-        const p = await api.list(lists[k].kind, { sort, start: pages[k].next! }, passphrase)
-        return pages.map((q, j) => (j === k ? { ...p, rooms: [...q.rooms, ...p.rooms] } : q))
-      }
-      if (pages.length >= lists.length) return null
-      return [...pages, await api.list(lists[pages.length].kind, { sort }, passphrase)]
+      const append = k >= 0 && pages[k].next !== null
+      const index = append ? k : pages.length
+      if (index >= lists.length) return null
+      const p = await api.list(lists[index].kind, { sort, start: append ? pages[k].next! : undefined }, passphrase)
+      // A jigsaw can change rank or move to Finished between two page requests.
+      const ids = new Set(pages.flatMap((page) => page.rooms.map((r) => r.id)))
+      const rooms = p.rooms.filter((r) => !ids.has(r.id))
+      if (append) return [...pages.slice(0, k), { ...p, rooms: [...pages[k].rooms, ...rooms] }]
+      return [...pages, { ...p, rooms }]
     },
     [lists, sort, passphrase],
   )
@@ -98,6 +101,9 @@ export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, pass
   // A jigsaw that was deleted goes from the lists without loading them again.
   const drop = useCallback((id: string) => {
     seen.current.clear()
+    // A pending page still includes the removed tile.
+    asked.current++
+    loading.current = false
     setGot((was) =>
       was && was !== 'failed'
         ? {
@@ -110,6 +116,12 @@ export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, pass
         : was,
     )
   }, [])
+
+  // Removing the last visible tile unmounts the canvas that normally asks for more.
+  useLayoutEffect(() => {
+    if (!got || got === 'failed' || got.pages.some((p) => p.rooms.length)) return
+    if (got.pages.length < lists.length || got.pages.at(-1)?.next != null) more()
+  }, [got, lists, more])
 
   const sections = useMemo(
     (): Section[] =>

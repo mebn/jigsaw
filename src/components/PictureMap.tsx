@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { isPlainKey, isTyping, useOverlay } from '../lib/overlays.ts'
+import { isPlainKey, isTyping, useDialog } from '../lib/overlays.ts'
 import { store } from '../lib/storage.ts'
 import { Close, Pencil, Trash } from './icons.tsx'
 
@@ -89,7 +89,7 @@ const path = (pts: number[]) => {
 }
 
 export default function PictureMap({ roomId, src, color, closing, onClose }: PictureMapProps) {
-  const bg = useRef<HTMLDivElement>(null)
+  const { ref: bg, onTop } = useDialog(!closing, onClose)
   const [size, setSize] = useState<{ w: number; h: number } | null>(null)
   const [view, setView] = useState<View>(UNPLACED)
   const viewRef = useRef(view)
@@ -130,7 +130,7 @@ export default function PictureMap({ roomId, src, color, closing, onClose }: Pic
     if (!el || !size) return null
     const W = el.clientWidth
     const H = el.clientHeight
-    const s = Math.min((W - MARGIN * 2) / size.w, (H - MARGIN * 2) / size.h)
+    const s = Math.min(Math.max(1, W - MARGIN * 2) / size.w, Math.max(1, H - MARGIN * 2) / size.h)
     return { x: (W - size.w * s) / 2, y: (H - size.h * s) / 2, s }
   }, [size])
   const fit = useCallback(() => {
@@ -139,13 +139,19 @@ export default function PictureMap({ roomId, src, color, closing, onClose }: Pic
   }, [fitView])
   // Opens where it was left, or fitted the first time.
   useLayoutEffect(() => {
-    const fv = fitView()
     const el = bg.current
-    if (!fv || !el) return
-    const spot = loadSpot(roomId)
-    if (!spot) return setView(fv)
-    const s = fv.s * spot.z
-    setView({ x: el.clientWidth / 2 - spot.cx * s, y: el.clientHeight / 2 - spot.cy * s, s })
+    if (!el) return
+    const restore = () => {
+      const fv = fitView()
+      if (!fv) return
+      const spot = loadSpot(roomId)
+      if (!spot) return setView(fv)
+      const s = Math.min(Math.max(MAX_SCALE, fv.s), fv.s * Math.max(0.5, spot.z))
+      setView({ x: el.clientWidth / 2 - spot.cx * s, y: el.clientHeight / 2 - spot.cy * s, s })
+    }
+    restore()
+    window.addEventListener('resize', restore)
+    return () => window.removeEventListener('resize', restore)
   }, [fitView, roomId])
   // Remembers where it is, once the picture is shown.
   useEffect(() => {
@@ -174,11 +180,10 @@ export default function PictureMap({ roomId, src, color, closing, onClose }: Pic
     [fitView],
   )
 
-  useOverlay(!closing, onClose, { modal: true })
   useEffect(() => {
     if (closing) return
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e)) return
+      if (!onTop() || isTyping(e)) return
       const k = e.key.toLowerCase()
       if ((e.metaKey || e.ctrlKey) && !e.altKey && (k === 'z' || k === 'y')) {
         e.preventDefault()
@@ -197,7 +202,7 @@ export default function PictureMap({ roomId, src, color, closing, onClose }: Pic
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [closing, onClose, fit, zoomAt, step])
+  }, [closing, onClose, fit, zoomAt, step, onTop])
 
   // Wheel zooms around the pointer; not passive, so the page doesn't scroll or zoom.
   useEffect(() => {
@@ -290,6 +295,9 @@ export default function PictureMap({ roomId, src, color, closing, onClose }: Pic
   return createPortal(
     <div
       ref={bg}
+      tabIndex={-1}
+      aria-modal="true"
+      inert={closing}
       className={`modal-bg map-bg${draw ? ' drawing' : ''}${closing ? ' closing' : ''}`}
       role="dialog"
       aria-label="The picture"

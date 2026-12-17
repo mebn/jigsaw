@@ -3,16 +3,16 @@ import { paths } from '../lib/router.ts'
 import { Lock } from './icons.tsx'
 import TextField from './TextField.tsx'
 import CopyButton from './CopyButton.tsx'
-import { useOverlay } from '../lib/overlays.ts'
+import { useDialog } from '../lib/overlays.ts'
 
 // Explains that this jigsaw is private and gives its link, with a button that copies it.
 export default function PrivateRoom({ id, onClose }: { id: string; onClose: () => void }) {
   const link = `${location.origin}${paths.room(id)}`
-  useOverlay(true, onClose, { modal: true })
+  const { ref } = useDialog(true, onClose)
 
   return createPortal(
-    <div className="modal-bg" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal private-room" role="dialog" aria-label="Private room">
+    <div ref={ref} tabIndex={-1} className="modal-bg" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal private-room" role="dialog" aria-modal="true" aria-label="Private room">
         <h1 className="private-title">
           <Lock />
           Private room

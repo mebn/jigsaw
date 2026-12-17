@@ -125,13 +125,13 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   passphrase.current = player?.passphrase ?? null
   // Player names by id. Names aren't unique, so everything is stored by player id and looked up here.
   const names = useRef(new Map<string, string>())
-  const [, setNamesVer] = useState(0)
+  const [namesVer, setNamesVer] = useState(0)
   const learn = useCallback((list: (PlayerRef | null)[]) => {
     for (const p of list) if (p?.id) names.current.set(p.id, String(p.name || '').slice(0, LIMITS.name))
     learnAvatars(list)
     setNamesVer((v) => v + 1)
   }, [])
-  const nameOf: NameOf = useCallback((pid) => (pid ? names.current.get(pid) || 'Someone' : ''), [])
+  const nameOf: NameOf = useCallback((pid) => (pid ? names.current.get(pid) || 'Someone' : ''), [namesVer])
   const canvas = useRef<HTMLCanvasElement>(null)
   const tip = useRef<HTMLDivElement>(null)
   const cursors = useRef<HTMLCanvasElement>(null)
@@ -145,9 +145,9 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   const createNote = useRef<CreateNote | null>(null)
   const openPlayers = useRef<(() => void) | null>(null)
   // Escape with nothing open over the table is for the table first, then for the settings.
-  useEscapeFallback(engine && (() => engine.escape()), 1)
+  useEscapeFallback(engine && !leaving && !arriving ? () => engine.escape() : null, 1)
   const [stats, setStats] = useState<Stats>(() => new Map())
-  const { times, live: liveTimes } = useTimes(id, session?.sock ?? null, player, session?.room.times, done)
+  const { times, live: liveTimes } = useTimes(id, session?.sock ?? null, player, session?.room.times, !session || done || arriving || leaving)
   // Player ids in the room right now, and when the others were last here (ms by id).
   const [online, setOnline] = useState(() => new Set<string>())
   const [seen, setSeen] = useState<Record<string, number>>({})
@@ -164,10 +164,10 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   }, [])
   useEffect(() => {
     const help = roomOnce('help', id)
-    if (arriving || help.done()) return
+    if (!engine || leaving || arriving || help.done()) return
     help.mark()
     setBasics(true)
-  }, [id, arriving])
+  }, [id, arriving, leaving, engine])
   const idle = useIdle()
   const [error, setError] = useState(false)
   // Why the table can't be drawn here (WebGPU didn't start), shown instead of it.
@@ -229,7 +229,6 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   useEffect(() => {
     let dead = false
     let eng: Engine | null = null
-    let sock: RoomSocket | null = null
     let disconnect = () => {}
     const celebrated = roomOnce('celebrated', id)
     // The room as it is now, on the table and in the lists.
@@ -239,6 +238,28 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
       setSeen(room.seen)
       setStats(new Map(room.scores.map((s) => [s.player, s.n])))
     }
+    let latest: RoomDetails | null = null
+    let ready = false
+    const sync = (room: RoomDetails) => {
+      if (!eng) return
+      eng.resync(room.pieces)
+      eng.setRefs(room.refs)
+      eng.setTrays(room.trays)
+      eng.checkGroups()
+      show(room)
+    }
+    let loaded!: (room: RoomDetails) => void
+    const first = new Promise<RoomDetails>((resolve) => { loaded = resolve })
+    const sock = openRoomSocket(id, () => passphrase.current, (room) => {
+      latest = room
+      if (!ready) return loaded(room)
+      sync(room)
+      setSession((s) => s && { ...s, room })
+    })
+    sock.on('deleted', () => {
+      lastRoom.forget(id)
+      navigate(paths.rooms, true)
+    })
     ;(async () => {
       try {
         // The workers that cut the pieces and WebGPU start loading, and the picture with the jigsaw.
@@ -247,9 +268,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         const image = new Image()
         image.src = api.imageUrl(id)
         const decoded = image.decode()
-        decoded.catch(() => {})
-        const room = await api.room(id)
-        await decoded
+        const [room] = await Promise.all([first, decoded])
         if (dead) return
         lastRoom.set(id)
         eng = new Engine(canvas.current!, {
@@ -266,39 +285,24 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
           tooltip: tip.current!,
           onSnap: playSnap,
           onMenu: (x, y, kind, id, opts) => setMenu({ x, y, kind, id, rename: !!opts?.rename }),
-          onComplete: () => {
-            setDone(true)
+          onComplete: (complete) => {
+            setDone(complete)
+            if (!complete) {
+              setParty(false)
+              setPodium(false)
+              setSharing(false)
+              return
+            }
             // Celebrate once per player and jigsaw, whoever placed the last piece.
             if (celebrated.done()) return
             celebrated.mark()
             setParty(true)
           },
         })
-        // The room's live channel opens while WebGPU starts, the engine listening from the start so
-        // no move made meanwhile is missed.
         show(room)
         const e = eng
-        sock = openRoomSocket(
-          id,
-          () => passphrase.current,
-          async (reconnect) => {
-            if (!reconnect) return
-            const fresh = await api.room(id).catch(() => null)
-            if (!fresh || dead) return
-            e.resync(fresh.pieces)
-            e.checkGroups()
-            e.setRefs(fresh.refs)
-            e.setTrays(fresh.trays)
-            show(fresh)
-            setSession((s) => s && { ...s, room: fresh })
-          },
-        )
         const offEngine = e.connect(sock)
         const offs = [
-          sock.on('deleted', () => {
-            lastRoom.forget(id)
-            navigate(paths.rooms)
-          }),
           sock.on('player', (msg) => learn([msg.player])),
           sock.on('score', (msg) => setStats((s) => new Map(s).set(msg.player, msg.n))),
           sock.on('presence', (msg) => {
@@ -316,10 +320,14 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
           if (dead) return
           disconnect()
           sock.close()
+          e.destroy()
+          eng = null
           setGpuError(String((err as Error)?.message || err))
           return
         }
         if (dead) return
+        ready = true
+        if (latest && latest !== room) sync(latest)
         e.setColors(readColors())
         setDone(e.isComplete())
         // Already finished before this player opened it: nothing left to celebrate.
@@ -329,7 +337,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         const mine = passphrase.current && (!room.owner || room.owner === playerId)
         if (!room.preview && !room.private && mine)
           setTimeout(() => !dead && passphrase.current && api.preview(id, passphrase.current, renderPreview(image)).catch(() => {}), 1000)
-        setSession({ engine: e, sock, room })
+        setSession({ engine: e, sock, room: latest ?? room })
         // Pieces left out of line in their group (see Engine.repair) are put right, now that it can say so.
         e.checkGroups()
         for (const ref of takeLocalRefs(id)) {
@@ -338,6 +346,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         }
       } catch {
         if (!dead) {
+          sock.close()
           lastRoom.forget(id)
           setError(true)
         }
@@ -346,7 +355,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     return () => {
       dead = true
       disconnect()
-      sock?.close()
+      sock.close()
       eng?.destroy()
     }
   }, [id])
@@ -360,6 +369,9 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     engine.invalidate()
   }, [engine, playerId, name, player?.avatar, learn])
   const sock = session?.sock
+  useEffect(() => {
+    if (session) session.sock.resume(session.room)
+  }, [session])
   const passphraseNow = player?.passphrase
   useEffect(() => sock?.hello(), [sock, passphraseNow])
   // Opening a private jigsaw's link (or logging in while here) adds it to this player's list.
@@ -392,8 +404,8 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   }, [engine, split, splitPanes])
 
   useEffect(() => {
-    if (error) navigate(paths.rooms)
-  }, [error])
+    if (error && !leaving) navigate(paths.rooms, true)
+  }, [error, leaving])
 
   // Off to the jigsaws page: the table zooms out under it.
   useEffect(() => {
@@ -428,7 +440,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   useEffect(() => {
     if (!engine) return
     const key = (e: KeyboardEvent) => {
-      if (!isPlainKey(e) || isTyping(e)) return
+      if (engine.host?.inert || !isPlainKey(e) || isTyping(e)) return
       // While holding pieces, the keys are the engine's, and windows keep the keyboard.
       if (engine.drag || overlays.modalOpen()) return
       // Where the pointer is, if it's on the table and not over the toolbars.
@@ -459,7 +471,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   useEffect(() => {
     if (!engine) return
     const key = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return
+      if (engine.host?.inert || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return
       // Another window keeps the keyboard.
       if (overlays.modalOpen() && !search) return
       e.preventDefault()
@@ -523,6 +535,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   const ranked = (podiumShown || shareShown) && rankPlayers({ stats, times: { ...times, ...liveTimes.all() }, nameOf })
   return (
     <div
+      inert={arriving || leaving}
       className={`room${split && engine ? ` split split-${splitPanes}` : ''}${idle ? ' idle' : ''}${leaving ? ' leaving' : ''}`}
       style={{ '--cut-x': `${splitCut.x * 100}%`, '--cut-y': `${splitCut.y * 100}%` } as CSSProperties}
     >
@@ -542,16 +555,15 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
       )}
       {engine && split && <SplitLines across={splitPanes > 2} cut={splitCut} onCut={setSplitCut} />}
       {session && (
-        <div className="notes-clip">
-          <NotesLayer
-            engine={session.engine}
-            sock={session.sock}
-            room={session.room}
-            me={playerId}
-            nameOf={nameOf}
-            createRef={createNote}
-          />
-        </div>
+        <NotesLayer
+          panes={split ? splitPanes : 1}
+          engine={session.engine}
+          sock={session.sock}
+          room={session.room}
+          me={playerId}
+          nameOf={nameOf}
+          createRef={createNote}
+        />
       )}
       <canvas ref={cursors} className="cursors" />
       <div className="float tl" onContextMenu={noMenu}>

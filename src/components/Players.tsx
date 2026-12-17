@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useAvatar } from '../lib/avatars.ts'
 import type { CSSProperties, RefObject } from 'react'
 import { cursorColor } from '../lib/colors.ts'
@@ -108,8 +108,14 @@ interface HoverCardProps {
 }
 
 function HoverCard({ p, here, seen, owner, me, live, at }: HoverCardProps) {
+  const card = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = card.current
+    if (!at || !el) return
+    el.style.top = `${Math.max(8, Math.min(at.top, window.innerHeight - el.offsetHeight - 8))}px`
+  }, [at, owner, p])
   return (
-    <div className={`player-card${at ? ' side' : ''}`} role="tooltip" style={at}>
+    <div ref={card} className={`player-card${at ? ' side' : ''}`} role="tooltip" style={at}>
       <div className="player-card-head">
         <Dot p={p} here={here} />
         <div>
@@ -192,7 +198,10 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
   const list = [...here, ...away]
   const shown = here.slice(0, SHOWN)
 
-  useMenu(open, () => setOpen(false), [wrap], { closeOnScroll: false })
+  useEffect(() => {
+    if (!list.length) setOpen(false)
+  }, [list.length, open])
+  useMenu(open && !!list.length, () => setOpen(false), [wrap], { closeOnScroll: false })
   useEffect(() => () => clearTimeout(timer.current), [])
 
   const show = (id: string, now = false) => {
@@ -220,7 +229,7 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
     setRowHover(null)
   }
   useEffect(() => {
-    if (!open) setRowHover(null)
+    if (!open) hideRow()
   }, [open])
   const openProfile = (p: RankedPlayer) => {
     hide()
@@ -271,7 +280,7 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
             Total time{' '}
             {live ? <LiveTime live={live} ids={list.map((p) => p.id)} /> : formatTime(list.reduce((t, p) => t + p.seconds, 0))}
           </p>
-          <div className="players-list">
+          <div className="players-list" onScroll={hideRow}>
             {(
               [
                 ['Here now', here],
@@ -323,7 +332,7 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
       )}
       {open && rowHover && (
         <HoverCard
-          p={rowHover.p}
+          p={list.find((p) => p.id === rowHover.p.id) ?? rowHover.p}
           here={online.has(rowHover.p.id)}
           seen={seen[rowHover.p.id]}
           owner={owner}

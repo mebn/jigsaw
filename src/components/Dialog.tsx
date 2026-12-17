@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Back, Close } from './icons.tsx'
-import { isTyping, useOverlay } from '../lib/overlays.ts'
+import { isTyping, useDialog } from '../lib/overlays.ts'
 
 // Every window over the board: a title with actions (buttons) and close at the top, an optional
 // bar under it (for tabs and buttons that stay put), and a body that scrolls. Rendered on the
@@ -46,7 +46,7 @@ export default function Dialog({
   footer,
   children,
 }: DialogProps) {
-  const onTop = useOverlay(!closing, () => onClose?.(), { modal: true, keepTyping })
+  const { ref, onTop } = useDialog(!closing, () => onClose?.(), keepTyping)
   const key = useRef(onKey)
   key.current = onKey
   const hasKeys = !!onKey
@@ -59,10 +59,13 @@ export default function Dialog({
 
   return createPortal(
     <div
+      ref={ref}
+      tabIndex={-1}
+      inert={closing}
       className={`modal-bg${bg ? ` ${bg}` : ''}${closing ? ' closing' : ''}`}
       onPointerDown={(e) => e.target === e.currentTarget && onClose?.()}
     >
-      <div className={`modal dialog ${className}`} role="dialog" aria-label={label}>
+      <div className={`modal dialog ${className}`} role="dialog" aria-modal="true" aria-label={label}>
         <div className="dialog-head">
           <div className="dialog-title">
             {onBack && (

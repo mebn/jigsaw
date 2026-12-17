@@ -88,7 +88,7 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
   }, [panel])
 
   useEscapeFallback((e) => {
-    if (e.repeat || e.shiftKey) return false
+    if (e.repeat || e.shiftKey || !!roomId !== help) return false
     setPanel('general')
     return true
   }, 0)

@@ -52,7 +52,7 @@ export function useTimes(
   const pendingRef = useRef(0)
   const idRef = useRef(player?.id)
   const stoppedRef = useRef(stopped)
-  const flushRef = useRef<((beacon: boolean) => void) | null>(null)
+  const updateRef = useRef<(() => void) | null>(null)
   // Sends this player's clock, see useEffect below.
   const sendRef = useRef<(() => void) | null>(null)
   // Other pages' clocks, by client id.
@@ -88,17 +88,20 @@ export function useTimes(
 
   useEffect(() => {
     stoppedRef.current = stopped
-    if (stopped) flushRef.current?.(false)
+    updateRef.current?.()
   }, [stopped])
 
   useEffect(() => {
-    if (initial) put(Object.fromEntries(initial.map((t) => [t.user, t.seconds])))
+    if (!initial) return
+    const next = { ...saved.current }
+    for (const t of initial) next[t.user] = Math.max(next[t.user] || 0, t.seconds)
+    put(next)
   }, [initial])
 
   useEffect(() => {
     if (!sock) return
     const offs = [
-      sock.on('time', (msg) => put({ ...saved.current, [msg.user]: msg.seconds })),
+      sock.on('time', (msg) => put({ ...saved.current, [msg.user]: Math.max(saved.current[msg.user] || 0, msg.seconds) })),
       sock.on('clock', (msg) => {
         clocks.current.set(msg.client, { user: msg.player, seconds: msg.seconds, on: msg.on, at: performance.now() })
         refresh()
@@ -123,12 +126,13 @@ export function useTimes(
   const id = player?.id
   const passphrase = player?.passphrase
   useEffect(() => {
+    if (idRef.current !== id) pendingRef.current = 0
     idRef.current = id
     refresh()
-    if (!id || !passphrase) return
+    if (!id || !passphrase || !sock) return
     let last = performance.now()
-    let on = false
-    const send = () => sock?.send({ type: 'clock', seconds: (saved.current[id] || 0) + pendingRef.current, on })
+    let on = active() && !stoppedRef.current
+    const send = () => sock.send({ type: 'clock', seconds: (saved.current[id] || 0) + pendingRef.current, on })
     sendRef.current = send
     const flush = (beacon: boolean) => {
       const s = Math.floor(pendingRef.current)
@@ -137,41 +141,46 @@ export function useTimes(
       put({ ...saved.current, [id]: (saved.current[id] || 0) + s })
       api.time(roomId, passphrase, s, beacon)
     }
-    flushRef.current = flush
-
-    const tick = setInterval(() => {
+    // Account for the interval that just ended before changing the clock.
+    // Background tabs can suspend timers, so announce a pause immediately.
+    const update = (away = false) => {
       const t = performance.now()
-      const dt = (t - last) / 1000
-      last = t
-      const was = on
-      on = active() && !stoppedRef.current
       if (on) {
-        pendingRef.current += Math.min(dt, 2)
+        pendingRef.current += Math.min((t - last) / 1000, 2)
         refresh()
       }
-      if (on !== was) send()
-    }, 1000)
+      last = t
+      const next = !away && active() && !stoppedRef.current
+      if (next === on) return
+      on = next
+      if (!on) flush(away)
+      send()
+    }
+    const check = () => update()
+    updateRef.current = check
+    const unwatch = overlays.watch(check)
+    send()
+    const tick = setInterval(check, 1000)
     const periodic = setInterval(() => {
       flush(false)
       if (on) send()
     }, FLUSH_MS)
-    const onBlur = () => flush(true)
-    const onFocus = () => (last = performance.now())
+    const onBlur = () => update(true)
+    const onVisibility = () => update(document.visibilityState !== 'visible')
     window.addEventListener('blur', onBlur)
-    window.addEventListener('focus', onFocus)
+    window.addEventListener('focus', check)
     window.addEventListener('pagehide', onBlur)
-    document.addEventListener('visibilitychange', onBlur)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       clearInterval(tick)
       clearInterval(periodic)
       window.removeEventListener('blur', onBlur)
-      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('focus', check)
       window.removeEventListener('pagehide', onBlur)
-      document.removeEventListener('visibilitychange', onBlur)
-      flush(true)
-      on = false
-      send()
-      flushRef.current = null
+      document.removeEventListener('visibilitychange', onVisibility)
+      unwatch()
+      update(true)
+      updateRef.current = null
       sendRef.current = null
     }
   }, [roomId, id, passphrase, sock])

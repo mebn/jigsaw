@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useOverlay } from '../lib/overlays.ts'
+import { useDialog } from '../lib/overlays.ts'
 import { trayName, trayOrder } from '../lib/engine.ts'
 import type { Engine } from '../lib/engine.ts'
 import type { Box } from '../lib/geometry.ts'
@@ -50,6 +50,10 @@ interface SearchProps {
 export default function Search({ engine, nameOf, closing, onClose }: SearchProps) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
+  const search = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    if (!closing) search.current?.focus({ preventScroll: true })
+  }, [closing])
   const listRef = useRef<HTMLDivElement>(null)
   const q = query.trim().toLowerCase()
 
@@ -100,7 +104,7 @@ export default function Search({ engine, nameOf, closing, onClose }: SearchProps
     listRef.current?.querySelector(`[data-i="${active}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [active, results])
 
-  useOverlay(!closing, onClose, { modal: true })
+  const { ref } = useDialog(!closing, onClose)
 
   const go = (r: Result | undefined) => {
     if (!r) return
@@ -119,12 +123,12 @@ export default function Search({ engine, nameOf, closing, onClose }: SearchProps
   }
 
   return createPortal(
-    <div className={`modal-bg search-bg${closing ? ' closing' : ''}`} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal search" role="dialog" aria-label="Search notes and trays">
+    <div ref={ref} tabIndex={-1} inert={closing} className={`modal-bg search-bg${closing ? ' closing' : ''}`} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal search" role="dialog" aria-modal="true" aria-label="Search notes and trays">
         <label className="search-field">
           <SearchIcon />
           <TextField
-            autoFocus
+            ref={search}
             value={query}
             placeholder="Search notes and trays"
             aria-label="Search"

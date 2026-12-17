@@ -334,13 +334,13 @@ export const Canvas = memo(function Canvas({
       move(e.deltaY * k)
     }
     const pointerdown = (e: PointerEvent) => {
+      dragged = false
       if (e.pointerType === 'mouse' || e.button || (e.target as Element).closest('button')) return
       gliding = false
       cam.current.vy = 0
       // Caught mid-glide or mid-ease, it stays where it's shown.
       cam.current.ty = cam.current.y
       down = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false }
-      dragged = false
     }
     const pointermove = (e: PointerEvent) => {
       if (e.pointerType === 'mouse') {
@@ -376,13 +376,13 @@ export const Canvas = memo(function Canvas({
     }
     // A drag doesn't open the jigsaw it started on.
     const click = (e: globalThis.MouseEvent) => {
-      if (!dragged) return
+      if (!dragged || !e.detail) return
       e.preventDefault()
       e.stopPropagation()
       dragged = false
     }
     const key = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || overlays.modalOpen() || isTyping(e)) return
+      if (e.defaultPrevented || el.closest('[inert]') || e.ctrlKey || e.metaKey || e.altKey || overlays.count() || isTyping(e)) return
       const d = ({ ArrowUp: -1, ArrowDown: 1, PageUp: -4, PageDown: 4 } as Record<string, number>)[e.key]
       if (!d) return
       e.preventDefault()

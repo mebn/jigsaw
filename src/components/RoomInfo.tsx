@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { RoomSummary } from "../../shared/protocol.ts";
-import { formatDuration, plural } from "../lib/format.ts";
+import { formatDuration, plural, progressPercent } from "../lib/format.ts";
 import { navigate, paths } from "../lib/router.ts";
 import Dialog from "./Dialog.tsx";
 
@@ -37,7 +37,7 @@ export default function RoomInfo({ r, onClose, closing }: RoomInfoProps) {
           ["Time it took", formatDuration(r.seconds)] as [string, string],
         ]
       : [
-          ["Progress", `${Math.round(r.progress * 100)}% done`] as [
+          ["Progress", `${progressPercent(r.progress)}% done`] as [
             string,
             string,
           ],

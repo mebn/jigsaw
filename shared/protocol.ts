@@ -348,7 +348,7 @@ export type ClientMessage =
   // How what the page holds swings (radians, around (px, py)): its pieces, and images, notes and trays
   // by kind and id ('tray:abc'). a: 0 once it's straight again.
   | { type: 'sway'; a: number; px?: number; py?: number; pieces?: true; objs?: string[] }
-  | { type: 'moves'; pieces: PieceMove[]; turns?: Spin[]; fix?: boolean }
+  | { type: 'moves'; pieces: PieceMove[]; turns?: Spin[]; fix?: boolean; undo?: boolean }
   | { type: 'marks'; sel: number[]; hl: number[]; refs: string[]; notes: string[]; tray: string | null; player: string }
   | { type: 'cursor'; hide: true }
   | { type: 'cursor'; x: number; y: number; name: string; player: string; box?: number[] }

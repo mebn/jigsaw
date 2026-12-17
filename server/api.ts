@@ -14,7 +14,7 @@ import { createFeedback } from './feedback.ts'
 import { createPlayers } from './players.ts'
 import { createRooms } from './rooms.ts'
 import { createTable } from './table.ts'
-import { decode } from '../shared/wire.ts'
+import { decode, encode } from '../shared/wire.ts'
 import { attachWebSocket } from './ws.ts'
 import type { Socket } from './ws.ts'
 
@@ -55,7 +55,10 @@ function createApi(dbFile: string) {
   // One socket per open room, from api.ts in the page.
   function connect(socket: Socket, url: URL, ip: string) {
     const roomId = url.searchParams.get('room') || ''
-    if (!rooms.exists(roomId)) return socket.closed()
+    if (!rooms.exists(roomId)) {
+      socket.send(encode({ type: 'deleted' }))
+      return socket.closed(1000, 'room deleted')
+    }
     const ws: RoomSocket = Object.assign(socket, { client: url.searchParams.get('client') || '', ip, player: null })
     hub.join(roomId, ws)
     // Which build is being served, so a page still running an older one can reload (see src/lib/update.ts).

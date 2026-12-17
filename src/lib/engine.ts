@@ -124,7 +124,7 @@ interface PaneRect {
   dh: number
 }
 // Called with the camera and view size whenever the view changes, see addView().
-type ViewFn = (cam: Cam, vw: number, vh: number) => void
+type ViewFn = (cam: Cam, pane: PaneRect, index: number) => void
 interface CamAnim {
   from: Cam
   to: Cam
@@ -187,7 +187,7 @@ interface EngineOptions {
   nameOf?: (id: string) => string
   guard?: () => boolean
   tooltip?: HTMLElement | null
-  onComplete?: () => void
+  onComplete?: (done: boolean) => void
   onSnap?: (e: SnapEvent) => void
   onMenu?: (sx: number, sy: number, kind: MenuKind, id: string | undefined, opts: { rename: boolean }) => void
   onHistory?: (h: HistoryState) => void
@@ -457,13 +457,12 @@ interface TrayChange {
 
 // ---- undo history ---------------------------------------------------------------
 
-// How a piece looks, as undo remembers it.
+// Undo restores the layout. First-connection credit stays with the piece.
 interface Look {
   x: number
   y: number
   r: number
   g: number
-  by: string | null
   t: string | null
 }
 // A piece's change: before (b) and after (a).
@@ -514,7 +513,6 @@ interface PieceSnapshot {
   y: Float64Array
   r: Int8Array
   g: Int32Array
-  by: (string | null)[]
 }
 // The engine's event handlers, see bind().
 interface Handlers {
@@ -624,7 +622,7 @@ const fitText = (ctx: CanvasRenderingContext2D, text: string, width: number) => 
   }
   return lo ? text.slice(0, lo).trimEnd() + '…' : ''
 }
-const sameLook = (a: Look, b: Look) => a.x === b.x && a.y === b.y && a.r === b.r && a.g === b.g && a.by === b.by && a.t === b.t
+const sameLook = (a: Look, b: Look) => a.x === b.x && a.y === b.y && a.r === b.r && a.g === b.g && a.t === b.t
 const CURSOR_IDLE = 20000
 // Our selection and hover go out at most this often (ms); the most outlines drawn for other players.
 const MARKS_MS = 100
@@ -680,7 +678,6 @@ export class Engine {
   gpuTop: HTMLCanvasElement
   // Set once the GPU is started, see startGpu().
   gpu: Gpu | null
-  mv: View
   hitCtx: CanvasRenderingContext2D
   overlay: HTMLCanvasElement | null | undefined
   octx: CanvasRenderingContext2D | null | undefined
@@ -696,7 +693,7 @@ export class Engine {
   onSnap: ((e: SnapEvent) => void) | undefined
   onMenu: EngineOptions['onMenu']
   onHistory: ((h: HistoryState) => void) | undefined
-  onComplete: (() => void) | undefined
+  onComplete: EngineOptions['onComplete']
   views: Set<ViewFn>
   viewsVer: number
   viewFn?: number
@@ -906,7 +903,6 @@ export class Engine {
     this.gpuTop.className = 'gpu top'
     this.gpu = null
     // The camera the board was last drawn for.
-    this.mv = { x: NaN, y: NaN, z: NaN, w: NaN, h: NaN }
     this.hitCtx = makeCanvas(1, 1).getContext('2d')!
     // Other players' cursors go on a separate canvas stacked above the notes.
     this.overlay = overlay
@@ -930,7 +926,7 @@ export class Engine {
     // Undo and redo, for this player's own moves: onHistory({ undo, redo }) says what is available.
     this.onHistory = onHistory
     this.onComplete = onComplete
-    // Called with (cam, vw, vh) whenever the view changes, see addView().
+    // Called for every pane whenever the view changes, see addView().
     this.views = new Set()
     this.viewsVer = 0
 
@@ -1034,7 +1030,7 @@ export class Engine {
     this.traySel = null
     this.hist = { undo: [], redo: [] }
     // What every piece looked like at the last move, by anyone, so each move knows what it changed.
-    this.sh = { x: this.x.slice(), y: this.y.slice(), r: this.r.slice(), g: this.g.slice(), by: this.by.slice() }
+    this.sh = { x: this.x.slice(), y: this.y.slice(), r: this.r.slice(), g: this.g.slice() }
     this.shTray = new Map()
     this.trackTrays()
     // Images, notes and trays lifted while they're moved, by this player or another, and those another
@@ -1519,7 +1515,7 @@ export class Engine {
     return 900 / this.geo.S
   }
 
-  // Calls fn(cam, vw, vh) now and whenever the view changes. Returns a function that stops it.
+  // Calls fn once per pane on the next draw and whenever the view changes.
   addView(fn: ViewFn) {
     this.views.add(fn)
     this.viewsVer++
@@ -1599,6 +1595,26 @@ export class Engine {
     if (animate) this.camAnim = { from: { ...this.cam }, to, t0: performance.now(), ms: 550, pane: this.pane }
     else this.cam = to
     this.invalidate()
+  }
+
+  // Keep the text being edited visible without moving the note itself or
+  // disturbing the other panes. The caret box is in world coordinates.
+  revealCaret(pane: number, b: Box) {
+    if (!this.panes[pane] || this.drag || this.carry || this.pan) return
+    const active = this.pane
+    this.usePane(pane)
+    const [left, top] = this.toScreen(b.x0, b.y0)
+    const [right, bottom] = this.toScreen(b.x1, b.y1)
+    const dx = Math.min(0, left - 12) || Math.max(0, right - this.vw + 12)
+    const dy = Math.min(0, top - (this.oy ? 12 : 70)) || Math.max(0, bottom - this.vh + 12)
+    if (dx || dy) {
+      if (this.camAnim?.pane === pane) this.camAnim = null
+      this.cam.x += dx / this.cam.z
+      this.cam.y += dy / this.cam.z
+      this.clampCam()
+      this.invalidate()
+    }
+    this.usePane(active)
   }
 
   // Frames box b in the first pane (the only one without split screen).
@@ -2517,7 +2533,10 @@ export class Engine {
 
   onKey(e: KeyboardEvent) {
     // Windows over the board keep the keyboard.
-    if (isTyping(e) || overlays.modalOpen()) return
+    if (e.defaultPrevented || isTyping(e) || overlays.modalOpen() || this.host?.inert) return
+    const target = e.target as Element | null
+    if (e.key === ' ' && target?.closest?.('button, [role="menuitem"]')) return
+    if (target?.closest?.('[role="menu"]') && e.key.startsWith('Arrow')) return
     if ((e.key === 'Delete' || e.key === 'Backspace') && !this.refDrag && !this.drag && !this.carry) {
       if (!this.refSel && !this.traySel && !this.selRefs.size && !this.selNotes.size) return
       e.preventDefault()
@@ -2662,7 +2681,11 @@ export class Engine {
       return
     }
     if (el.textContent !== t.text) el.textContent = t.text
-    el.style.transform = `translate(${Math.round(t.sx + this.ox + 14)}px, ${Math.round(t.sy + this.oy + 16)}px)`
+    const x = t.sx + this.ox
+    const y = t.sy + this.oy
+    const left = x + 14 + el.offsetWidth < this.rect.width ? x + 14 : Math.max(4, x - el.offsetWidth - 14)
+    const top = y + 16 + el.offsetHeight < this.rect.height ? y + 16 : Math.max(4, y - el.offsetHeight - 8)
+    el.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`
     el.style.opacity = '1'
   }
 
@@ -2936,7 +2959,7 @@ export class Engine {
 
   // Tells everyone where these pieces ended up (after a drop, turn or sort) and updates the rest.
   // turns: the spins around a point that got them there ({ ids, cx, cy, d }), so others can show them.
-  commit(changed: Iterable<number>, turns?: Spin[], record = true) {
+  commit(changed: Iterable<number>, turns?: Spin[], record = true, undo = false) {
     // Pieces that only changed tray go too.
     if (this.trayChanged.size) {
       changed = new Set([...changed, ...this.trayChanged])
@@ -2948,6 +2971,7 @@ export class Engine {
     this.notifyHistory()
     this.send({
       type: 'moves',
+      undo: undo || undefined,
       turns,
       pieces: [...changed].map((i) => {
         const [x, y] = this.moving.get(i) || [this.x[i], this.y[i]]
@@ -3014,13 +3038,12 @@ export class Engine {
     const items: PieceChange[] = []
     for (const i of changed) {
       const [x, y] = this.moving.get(i) || [this.x[i], this.y[i]]
-      const a: Look = { x, y, r: this.r[i], g: this.g[i], by: this.by[i] || null, t: now.get(i) || null }
-      const b: Look = { x: sh.x[i], y: sh.y[i], r: sh.r[i], g: sh.g[i], by: sh.by[i] || null, t: this.shTray.get(i) || null }
+      const a: Look = { x, y, r: this.r[i], g: this.g[i], t: now.get(i) || null }
+      const b: Look = { x: sh.x[i], y: sh.y[i], r: sh.r[i], g: sh.g[i], t: this.shTray.get(i) || null }
       sh.x[i] = x
       sh.y[i] = y
       sh.r[i] = a.r
       sh.g[i] = a.g
-      sh.by[i] = a.by
       if (a.t) this.shTray.set(i, a.t)
       else this.shTray.delete(i)
       if (!sameLook(a, b)) items.push({ i, a, b })
@@ -3069,7 +3092,25 @@ export class Engine {
   flush() {
     const q = this.pend
     this.pend = null
-    if (!q || (!q.items.length && !q.objs.length)) return
+    if (!q) return
+    // A drop can also sort a tray or turn the finished puzzle upright. Undo
+    // needs the original state and redo the final one, never a step between.
+    const pieces = new Map<number, PieceChange>()
+    for (const item of q.items) {
+      const first = pieces.get(item.i)
+      if (first) first.a = item.a
+      else pieces.set(item.i, item)
+    }
+    const objects = new Map<string, ObjChange>()
+    for (const obj of q.objs) {
+      const key = objKey(obj.kind, obj.id)
+      const first = objects.get(key)
+      if (first) first.a = obj.a
+      else objects.set(key, obj)
+    }
+    q.items = [...pieces.values()].filter(({ a, b }) => !sameLook(a, b))
+    q.objs = [...objects.values()].filter(({ a, b }) => !sameObj(a, b))
+    if (!q.items.length && !q.objs.length) return
     const h = this.hist
     const now = performance.now()
     const top = h.undo[h.undo.length - 1]
@@ -3079,7 +3120,9 @@ export class Engine {
       // Typing in a note is one step, not one per pause.
       const o = q.objs[0]
       const t = top.objs[0]
-      if (o.kind === 'note' && t.kind === 'note' && o.id === t.id && o.b && o.a && t.b && t.a) {
+      if (o.kind === 'note' && t.kind === 'note' && o.id === t.id && o.b && o.a && t.b && t.a &&
+          sameObj(t.a, o.b) && sameObj({ ...o.a, text: '' }, { ...o.b, text: '' }) &&
+          sameObj({ ...t.a, text: '' }, { ...t.b, text: '' })) {
         t.a = o.a
         top.t = now
         h.redo.length = 0
@@ -3154,7 +3197,7 @@ export class Engine {
   // and notes someone else has changed since, or pieces they are holding now, stay as they are. An
   // entry with nothing left to restore is dropped, and the next one is tried.
   stepHistory(from: HistoryStep[], to: HistoryStep[], expect: 'a' | 'b', set: 'a' | 'b') {
-    if (this.drag || !from.length) return
+    if (this.drag || this.carry || this.refDrag || !from.length) return
     if (this.guard && !this.guard()) return
     const sh = this.sh
     const now = performance.now()
@@ -3177,7 +3220,7 @@ export class Engine {
         const w = it[expect]
         return (
           !(this.held.get(it.i)! > now) &&
-          sameLook({ x: sh.x[it.i], y: sh.y[it.i], r: sh.r[it.i], g: sh.g[it.i], by: sh.by[it.i] || null, t: this.shTray.get(it.i) || null }, w)
+          sameLook({ x: sh.x[it.i], y: sh.y[it.i], r: sh.r[it.i], g: sh.g[it.i], t: this.shTray.get(it.i) || null }, w)
         )
       })
       if (!items.length && !objs.length) continue
@@ -3193,9 +3236,11 @@ export class Engine {
         if (d) this.turns.set(i, { self: true, a: -d * Q })
         this.r[i] = v.r
         this.regroup(i, v.g)
-        this.by[i] = v.by
         const t = v.t && this.trays.some((x) => x.id === v.t) ? v.t : null
-        if (this.trayOf(i) !== t) into.set(t, [...(into.get(t) || []), i])
+        if (this.trayOf(i) !== t) {
+          if (!into.has(t)) into.set(t, [])
+          into.get(t)!.push(i)
+        }
       }
       const touched = new Set<Tray>()
       for (const [t, list] of into) for (const tray of this.setTray(list, t)) touched.add(tray)
@@ -3208,7 +3253,7 @@ export class Engine {
         this.noSelHistory = true
         this.setSelection(new Set(ids))
         this.noSelHistory = false
-        this.commit(new Set(ids), undefined, false)
+        this.commit(new Set(ids), undefined, false, set === 'b')
       } else if (this.trayChanged.size) {
         // A tray that went again took its pieces out of it.
         this.commit(new Set(), undefined, false)
@@ -3227,8 +3272,10 @@ export class Engine {
     const done = this.isComplete()
     const was = this.done
     this.done = done
-    if (done && !was) {
-      this.onComplete?.()
+    if (done === was) return
+    clearTimeout(this.fitTimer)
+    this.onComplete?.(done)
+    if (done) {
       if (local) this.finish()
       // Once the last pieces have eased into place.
       this.fitTimer = setTimeout(() => this.fit(), 900)
@@ -3246,8 +3293,8 @@ export class Engine {
       const cx = (b.x0 + b.x1) / 2
       const cy = (b.y0 + b.y1) / 2
       // A quarter turn either way, or half a turn.
-      const dir = k === 3 ? -1 : 1
-      const t = { cx, cy, a: -(k === 2 ? 2 : dir) * Q }
+      const dir = k === 3 ? -1 : k
+      const t = { cx, cy, a: -dir * Q }
       for (const i of ids) {
         const [rx, ry] = rot(this.x[i] - cx, this.y[i] - cy, k)
         this.x[i] = cx + rx
@@ -3259,7 +3306,10 @@ export class Engine {
     }
     for (const t of [...this.trays]) this.removeTray(t.id)
     for (const r of [...this.refs]) this.removeRef(r.id)
+    // Tidying up after the final join isn't a separate selection to undo.
+    this.noSelHistory = true
     this.setSelection(new Set())
+    this.noSelHistory = false
     this.selectRef(null)
     this.selectTray(null)
   }
@@ -4049,8 +4099,18 @@ export class Engine {
       for (const u of this.lifts.values()) if (u.client === msg.client) u.target = 0
       this.markNotes()
       const d = this.remote.get(msg.client)
-      if (d) for (const i of d.ids) this.held.delete(i)
       this.remote.delete(msg.client)
+      // No drop will arrive. Return abandoned pieces to their last committed
+      // positions unless somebody else has already picked them up.
+      if (d) {
+        const busy = new Set([...this.remote.values()].flatMap((drag) => drag.ids))
+        for (const i of d.ids) {
+          if (busy.has(i) || this.drag?.set.has(i) || !this.held.delete(i)) continue
+          this.turns.delete(i)
+          this.r[i] = this.sh.r[i]
+          this.moving.set(i, [this.sh.x[i], this.sh.y[i]])
+        }
+      }
       this.invalidate()
     }
   }
@@ -4095,7 +4155,7 @@ export class Engine {
       this.regroup(p.i, p.g)
       if (p.by !== undefined) this.by[p.i] = p.by
       // Left out by pages from before trays were kept on the pieces: the tray stays as it was.
-      if (p.t !== undefined && (p.t || null) !== this.tray[p.i]) {
+      if (p.t !== undefined && ((p.t || null) !== this.tray[p.i] || (p.t && p.ta && p.ta !== this.trayAt[p.i]))) {
         this.tray[p.i] = p.t || null
         this.trayAt[p.i] = p.ta || Date.now()
         trays = true
@@ -4105,12 +4165,11 @@ export class Engine {
       sh.y[p.i] = p.y
       sh.r[p.i] = p.r
       sh.g[p.i] = p.g
-      sh.by[p.i] = this.by[p.i]
       touched.add(p.i)
     }
     // Pieces someone turned spin into place from where they lay, as they do on that player's screen.
     for (const t of Array.isArray(turns) ? turns : []) {
-      if (!Array.isArray(t?.ids) || !isFinite(t.cx) || !isFinite(t.cy) || (t.d !== 1 && t.d !== -1)) continue
+      if (!Array.isArray(t?.ids) || !isFinite(t.cx) || !isFinite(t.cy) || (t.d !== 1 && t.d !== -1 && t.d !== 2)) continue
       const turn = { cx: t.cx, cy: t.cy, a: (this.turns.get(t.ids[0])?.a || 0) - t.d * Q }
       for (const i of t.ids) {
         if (!touched.has(i)) continue
@@ -4141,11 +4200,25 @@ export class Engine {
 
   // After a reconnect: catch up on whatever changed while the socket was down.
   resync(pieces: PieceMove[]) {
-    const list = pieces.filter(
-      (p) =>
-        p.x !== this.x[p.i] || p.y !== this.y[p.i] || p.r !== this.r[p.i] || p.g !== this.g[p.i] || (p.t || null) !== this.tray[p.i],
-    )
+    // A disconnect may have swallowed a release or a player's departure.
+    this.remote.clear()
+    this.rlift.clear()
+    this.rsway.clear()
+    this.held.clear()
+    this.cursors.clear()
+    this.players.clear()
+    this.marks.clear()
+    for (const lift of this.lifts.values()) if (lift.client) lift.target = 0
+    this.markNotes()
+    const list = pieces.filter((p) => {
+      const i = p.i
+      const target = this.moving.get(i)
+      return p.x !== (target?.[0] ?? this.x[i]) || p.y !== (target?.[1] ?? this.y[i]) ||
+        p.r !== this.r[i] || p.g !== this.g[i] || p.by !== this.by[i] ||
+        (p.t || null) !== this.tray[i] || (p.t && p.ta !== this.trayAt[i])
+    })
     if (list.length) this.applyRemote(list)
+    this.invalidate()
   }
 
   // ---- repair -------------------------------------------------------------
@@ -4209,14 +4282,14 @@ export class Engine {
       // Pieces by how far they are from where the grid puts them next to the first. Pieces are in
       // index order, so each side's first piece is its lowest.
       const a = list[0]
-      const sides: { dx: number; dy: number; ids: number[] }[] = []
+      const sides: { r: number; dx: number; dy: number; ids: number[] }[] = []
       for (const i of list) {
-        if (this.r[i] !== this.r[a]) continue
-        const [ex, ey] = grid(i, a)
+        const r = this.r[i]
+        const [ex, ey] = gridOffset(cols, w, h, a, i, r)
         const dx = this.x[i] - this.x[a] - ex
         const dy = this.y[i] - this.y[a] - ey
-        let side = sides.find((s) => Math.hypot(s.dx - dx, s.dy - dy) < tol)
-        if (!side) sides.push((side = { dx, dy, ids: [] }))
+        let side = sides.find((s) => s.r === r && Math.hypot(s.dx - dx, s.dy - dy) < tol)
+        if (!side) sides.push((side = { r, dx, dy, ids: [] }))
         side.ids.push(i)
       }
       if (sides.length < 2) continue
@@ -4225,6 +4298,7 @@ export class Engine {
       for (const side of sides.slice(1)) {
         for (const i of side.ids) {
           const [ex, ey] = grid(i, b)
+          this.r[i] = this.r[b]
           this.moving.set(i, [this.x[b] + ex, this.y[b] + ey])
           fixed.push(i)
         }
@@ -4253,6 +4327,7 @@ export class Engine {
       const [x, y] = this.target(i)
       this.sh.x[i] = x
       this.sh.y[i] = y
+      this.sh.r[i] = this.r[i]
       return { i, x, y, r: this.r[i], g: this.g[i], by: this.by[i], t: this.trayOf(i) }
     })
     this.send({ type: 'moves', fix: true, pieces })
@@ -4562,8 +4637,11 @@ export class Engine {
   addTray([x, y] = this.toWorld(this.vw / 2, this.vh / 2)) {
     if (this.guard && !this.guard()) return
     const ids = this.sel.size ? this.freeSelection() : []
-    const w = this.geo.S * TRAY_W
-    const h = this.geo.S * TRAY_H
+    // Keep an empty tray manageable even in a zoomed-in pane. Trays
+    // created from a selection are fitted to their pieces below.
+    const unit = Math.min(this.geo.S, (0.75 * Math.min(this.vw / TRAY_W, this.vh / TRAY_H)) / this.cam.z)
+    const w = unit * TRAY_W
+    const h = unit * TRAY_H
     const keys = Object.keys(TRAY_COLORS)
     const used = new Set(this.trays.map((t) => t.color))
     const free = keys.filter((k) => !used.has(k))
@@ -5412,7 +5490,7 @@ export class Engine {
     )
   }
 
-  // Draws each pane in turn (see split), the left one first. Views (the notes) follow the left one.
+  // Draws each pane in turn (see split), the left one first.
   draw() {
     const { ctx } = this
     const active = this.pane
@@ -5436,21 +5514,12 @@ export class Engine {
       this.sceneDirty = false
       this.prepFrame()
     }
+    const updateViews = moved || this.viewsVer !== this.viewFn
+    this.viewFn = this.viewsVer
     for (let k = 0; k < this.panes.length; k++) {
       this.usePane(k)
       const { cam, vw, vh } = this
-      if (k === 0) {
-        const mv = this.mv
-        if (cam.x !== mv.x || cam.y !== mv.y || cam.z !== mv.z || vw !== mv.w || vh !== mv.h || this.viewsVer !== this.viewFn) {
-          mv.x = cam.x
-          mv.y = cam.y
-          mv.z = cam.z
-          mv.w = vw
-          mv.h = vh
-          this.viewFn = this.viewsVer
-          for (const fn of this.views) fn(cam, vw, vh)
-        }
-      }
+      if (updateViews) for (const fn of this.views) fn(cam, this.panes[k], k)
       if (scene) this.drawGpu({ ...cam, w: vw, h: vh }, k)
       if (!this.split) {
         this.drawChrome(true)

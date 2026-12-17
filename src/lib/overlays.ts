@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 
 // Everything open over the page that Escape closes: windows (modal: they keep the keyboard, and the
@@ -28,7 +28,7 @@ export const isTyping = (e: Event) => !!(e.target as Element | null)?.closest?.(
 // Whether the window point (x, y) is on the table, not on the toolbars or the players over it.
 export function onTable(x: number, y: number) {
   const el = document.elementFromPoint(x, y)
-  return !!el && !el.closest('.float, .players')
+  return !!el?.closest('.room') && !el.closest('.float, .players, .context-menu, .split-line')
 }
 
 // A key pressed on its own: no Ctrl, Cmd or Alt, and not held down.
@@ -51,7 +51,7 @@ export const overlays = {
 window.addEventListener(
   'keydown',
   (e) => {
-    if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.key !== 'Escape' || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
     const top = stack.at(-1)
     if (top) {
       if (top.keepTyping && isTyping(e)) return
@@ -84,6 +84,39 @@ export function useOverlay(open: boolean, onClose: () => void, { modal = false, 
   return useCallback(() => !!entry.current && stack.at(-1) === entry.current, [])
 }
 
+// Dialogs live in portals. Keep Tab inside the top window, even while the
+// previous one animates out, and return focus without scrolling the gallery.
+export function useDialog(open: boolean, close: () => void, keepTyping = false) {
+  const ref = useRef<HTMLDivElement>(null)
+  const onTop = useOverlay(open, close, { modal: true, keepTyping })
+  const opener = useRef(document.activeElement)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || !open) return
+    const previous = opener.current
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true })
+    const tab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.defaultPrevented || !onTop()) return
+      const items = [...el.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex]')]
+        .filter((node) => node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[inert]') && node.getClientRects().length)
+      const index = items.indexOf(document.activeElement as HTMLElement)
+      if (index >= 0 && (e.shiftKey ? index > 0 : index < items.length - 1)) return
+      e.preventDefault()
+      ;((e.shiftKey ? items.at(-1) : items[0]) ?? el).focus()
+    }
+    window.addEventListener('keydown', tab)
+    return () => {
+      window.removeEventListener('keydown', tab)
+      if (!el.contains(document.activeElement) && document.activeElement !== document.body) return
+      if (previous instanceof HTMLElement && previous.isConnected && !previous.closest('.closing, [inert]')) {
+        previous.focus({ preventScroll: true })
+      }
+      if (el.contains(document.activeElement) && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    }
+  }, [open, onTop])
+  return { ref, onTop }
+}
+
 // Handles Escape when nothing is open over the page; fallbacks with a higher order go first.
 export function useEscapeFallback(run: ((e: KeyboardEvent) => boolean) | null, order: number) {
   const fn = useRef(run)
@@ -102,7 +135,12 @@ export function useEscapeFallback(run: ((e: KeyboardEvent) => boolean) | null, o
 
 // A menu or pop-up: on the overlay stack while open, and closed by a press outside the elements in
 // inside, and with closeOnScroll by the wheel or the window losing focus too.
-export function useMenu(open: boolean, onClose: () => void, inside: RefObject<Element | null>[], { closeOnScroll = true } = {}) {
+export function useMenu(
+  open: boolean,
+  onClose: () => void,
+  inside: RefObject<Element | null>[],
+  { closeOnScroll = true, onEscape = onClose }: { closeOnScroll?: boolean; onEscape?: () => void } = {},
+) {
   const close = useRef(onClose)
   close.current = onClose
   const within = useRef(inside)
@@ -110,17 +148,19 @@ export function useMenu(open: boolean, onClose: () => void, inside: RefObject<El
   useEffect(() => {
     if (!open) return
     const shut = () => close.current()
-    const away = (e: PointerEvent) => !within.current.some((r) => r.current?.contains(e.target as Node)) && shut()
+    const away = (e: PointerEvent | WheelEvent) => !within.current.some((r) => r.current?.contains(e.target as Node)) && shut()
     window.addEventListener('pointerdown', away, true)
+    window.addEventListener('resize', shut)
     if (closeOnScroll) {
-      window.addEventListener('wheel', shut, true)
+      window.addEventListener('wheel', away, true)
       window.addEventListener('blur', shut)
     }
     return () => {
       window.removeEventListener('pointerdown', away, true)
-      window.removeEventListener('wheel', shut, true)
+      window.removeEventListener('resize', shut)
+      window.removeEventListener('wheel', away, true)
       window.removeEventListener('blur', shut)
     }
   }, [open, closeOnScroll])
-  return useOverlay(open, onClose)
+  return useOverlay(open, onEscape)
 }

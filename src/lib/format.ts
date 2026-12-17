@@ -1,3 +1,8 @@
+// Reserve 100% for the final connection, even on large puzzles.
+export function progressPercent(progress: number) {
+  return progress >= 1 ? 100 : Math.min(99, Math.round(progress * 100))
+}
+
 export function formatTime(total: number): string {
   const s = Math.floor(total)
   const h = Math.floor(s / 3600)

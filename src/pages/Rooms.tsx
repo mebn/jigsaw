@@ -184,6 +184,7 @@ export default function Gallery({ here, closing, newOpen }: GalleryProps) {
 
   return (
     <div
+      inert={!here}
       className={`gallery${!here ? " going" : ""}${closing ? " closing" : ""}`}
     >
       <header className="gallery-head">

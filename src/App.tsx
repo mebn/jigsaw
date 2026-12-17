@@ -34,7 +34,7 @@ interface Prompt {
 // passphrase is this device's login token, never shown.
 function readPlayer() {
   const p = store.json<PlayerLogin>('player')
-  if (!p?.id || !p.name) return null
+  if (!p?.id || !p.name || !p.passphrase) return null
   learnAvatars([p])
   return p
 }
@@ -136,13 +136,14 @@ export default function App() {
   // over to the player made for that name. The first such browser gets that player and is shown
   // its new passphrase; any later one is asked to log in with it, or start fresh.
   useEffect(() => {
-    if (linkLogin) api.login(linkLogin).then(savePlayer, () => {})
+    const saved = playerRef.current
+    if (linkLogin) api.login(linkLogin).then((p) => playerRef.current === saved && savePlayer(p), () => {})
     // Check the saved login still works: a passphrase stops working once its player switches to
     // an email on another device.
-    else if (playerRef.current)
-      api.login(playerRef.current.passphrase).then(
-        (p) => playerRef.current && savePlayer(p),
-        (err: Error) => err.message === ERRORS.unknownPassphrase && savePlayer(null),
+    else if (saved)
+      api.login(saved.passphrase).then(
+        (p) => playerRef.current === saved && savePlayer(p),
+        (err: Error) => playerRef.current === saved && err.message === ERRORS.unknownPassphrase && savePlayer(null),
       )
     const old = store.get('name')
     if (!old) return
@@ -167,7 +168,8 @@ export default function App() {
     async (v: string) => {
       const p = playerRef.current
       if (!p) return
-      savePlayer({ ...(await api.rename(p.passphrase, v)), passphrase: p.passphrase, email: p.email })
+      const { name } = await api.rename(p.passphrase, v)
+      if (playerRef.current?.id === p.id) savePlayer({ ...playerRef.current, name })
     },
     [savePlayer],
   )
@@ -176,14 +178,17 @@ export default function App() {
     async (image: string | null) => {
       const p = playerRef.current
       if (!p) return
-      savePlayer({ ...p, ...(await api.setAvatar(p.passphrase, image)), passphrase: p.passphrase, email: p.email })
+      const { avatar } = await api.setAvatar(p.passphrase, image)
+      if (playerRef.current?.id === p.id) savePlayer({ ...playerRef.current, avatar })
     },
     [savePlayer],
   )
   const switchToEmail = useCallback(
     async (email: string, password: string) => {
       const p = playerRef.current
-      if (p) savePlayer(await api.useEmail(p.passphrase, email, password))
+      if (!p) return
+      const login = await api.useEmail(p.passphrase, email, password)
+      if (playerRef.current?.id === p.id) savePlayer({ ...playerRef.current, passphrase: login.passphrase, email: login.email })
     },
     [savePlayer],
   )

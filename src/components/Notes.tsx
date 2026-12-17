@@ -77,6 +77,7 @@ interface NoteProps {
   at: { x: number; y: number }
   edge: string | undefined
   engine: Engine
+  pane: number
   focus: boolean
   selected: boolean
   mark: string | undefined
@@ -95,17 +96,56 @@ interface NoteProps {
   onDeleteReply: (id: string) => void
 }
 
-function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, reactions, replies, me, nameOf, ensureName, onChange, onSave, onLive, onReact, onReply, onDeleteReply }: NoteProps) {
+let measure: CanvasRenderingContext2D | null = null
+
+function Note({ note, at, edge, engine, pane, focus, selected, mark, canEdit, author, reactions, replies, me, nameOf, ensureName, onChange, onSave, onLive, onReact, onReply, onDeleteReply }: NoteProps) {
   const area = useRef<HTMLTextAreaElement>(null)
   const replyArea = useRef<HTMLTextAreaElement>(null)
   const saveTimer = useRef(0)
+  // A note may have been moved or deleted while the author was typing.
+  // Never send the position captured at the last keystroke.
+  const current = useRef(note)
+  current.current = note
+  const flush = () => {
+    if (!saveTimer.current) return
+    clearTimeout(saveTimer.current)
+    saveTimer.current = 0
+    onSave(current.current)
+  }
+  useLayoutEffect(() => {
+    window.addEventListener('pagehide', flush)
+    return () => {
+      clearTimeout(saveTimer.current)
+      window.removeEventListener('pagehide', flush)
+    }
+  }, [])
   // The reply being written, or null when not replying.
   const [draft, setDraft] = useState<string | null>(null)
   const cancelled = useRef(false)
 
   useEffect(() => {
-    if (focus) area.current?.focus()
+    if (focus) area.current?.focus({ preventScroll: true })
   }, [focus])
+
+  // Lines don't wrap. Use the actual font to locate the caret even with
+  // emoji or a second line shorter than the first.
+  const reveal = (el: HTMLTextAreaElement) => {
+    if (el !== document.activeElement || !el.offsetWidth) return
+    const style = getComputedStyle(el)
+    measure ??= document.createElement('canvas').getContext('2d')
+    if (!measure) return
+    measure.font = style.font
+    const end = el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd
+    const lines = el.value.slice(0, end).split('\n')
+    const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4
+    const box = el.getBoundingClientRect()
+    const parent = el.closest('.note')!.getBoundingClientRect()
+    const scale = box.width / el.offsetWidth
+    if (!scale) return
+    const x = at.x + (box.left - parent.left) / scale + measure.measureText(lines.at(-1)!).width
+    const y = at.y + (box.top - parent.top) / scale + (lines.length - 1) * lineHeight
+    engine.revealCaret(pane, { x0: x, y0: y, x1: x + 2, y1: y + lineHeight })
+  }
 
   const unit = engine.geo.S
   useLayoutEffect(() => {
@@ -122,6 +162,7 @@ function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, 
     if (e.target === area.current && document.activeElement === area.current) return
     if (e.target === replyArea.current) return
     e.preventDefault()
+    engine.followPane(e)
     // On touch, a note that isn't selected doesn't move: a press pans the table, a tap selects it.
     if (e.pointerType === 'touch' && !e.shiftKey && !selected) return engine.touchPan(e, () => ensureName() && engine.selectOnly('note', note.id))
     if (!ensureName()) return
@@ -150,7 +191,7 @@ function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, 
     onChange(note.id, { text })
     onLive({ ...note, text })
     clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => onSave({ ...note, text }), 400)
+    saveTimer.current = setTimeout(flush, 400)
   }
 
   const startReply = () => {
@@ -160,6 +201,7 @@ function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, 
   }
   // Enter or a click anywhere else sends the reply, Shift+Enter starts a new line, Escape gives it up.
   const replyKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Escape') cancelled.current = true
     else if (e.key !== 'Enter' || e.shiftKey) return
     e.preventDefault()
@@ -168,7 +210,7 @@ function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, 
   const replyBlur = () => {
     // Switching to another tab or app keeps the reply to finish later.
     if (!cancelled.current && !document.hasFocus()) return
-    if (!cancelled.current && draft?.trim()) onReply(note.id, draft.trim())
+    if (me && !cancelled.current && draft?.trim()) onReply(note.id, draft.trim())
     cancelled.current = false
     setDraft(null)
   }
@@ -193,7 +235,7 @@ function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, 
         const b = (e.target as Element).closest<HTMLElement>('[data-who]')
         const text = b ? b.dataset.who : author
         if (e.buttons || !text) return engine.showTip(null)
-        const [sx, sy] = engine.canvasPoint(e.clientX, e.clientY)
+        const [sx, sy] = engine.pos(e)
         engine.showTip({ text, sx, sy })
       }}
       onPointerLeave={() => engine.showTip(null)}
@@ -211,11 +253,9 @@ function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, 
         value={note.text}
         placeholder={canEdit ? 'Write something…' : ''}
         onChange={edit}
+        onSelect={(e) => reveal(e.currentTarget)}
         onKeyDown={(e) => e.key === 'Escape' && e.currentTarget.blur()}
-        onBlur={() => {
-          clearTimeout(saveTimer.current)
-          onSave(note)
-        }}
+        onBlur={flush}
         spellCheck={false}
         maxLength={LIMITS.text}
         aria-label="Note"
@@ -240,6 +280,7 @@ function Note({ note, at, edge, engine, focus, selected, mark, canEdit, author, 
             value={draft}
             placeholder="Reply…"
             onChange={(e) => setDraft(e.target.value)}
+            onSelect={(e) => reveal(e.currentTarget)}
             onKeyDown={replyKey}
             onBlur={replyBlur}
             autoFocus
@@ -302,6 +343,7 @@ function withoutReply(rs: ReplyMap, id: string): ReplyMap {
 
 // room: the room as last loaded, again after a reconnect.
 interface NotesLayerProps {
+  panes: number
   engine: Engine
   sock: RoomSocket
   room: Pick<RoomDetails, 'notes' | 'noteReactions' | 'noteReplies'>
@@ -311,12 +353,15 @@ interface NotesLayerProps {
 }
 
 // Memoised: the room re-renders every second while time counts up, and nothing here changes with it.
-export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nameOf, createRef }: NotesLayerProps) {
+export const NotesLayer = memo(function NotesLayer({ panes, engine, sock, room, me, nameOf, createRef }: NotesLayerProps) {
   const { ensureName, requireName } = useApp()
   const [notes, setNotes] = useState(room.notes)
   const [reactions, setReactions] = useState(() => gather(room.noteReactions))
   const [replies, setReplies] = useState(() => gatherReplies(room.noteReplies))
-  const [focusId, setFocusId] = useState<string | null>(null)
+  const [focus, setFocus] = useState<{ id: string; pane: number } | null>(null)
+  useEffect(() => {
+    if (focus) setFocus(null)
+  }, [focus])
   const [selected, setSelected] = useState(() => new Set<string>())
   const [marked, setMarked] = useState(() => new Map<string, string>())
   const layer = useRef<HTMLDivElement>(null)
@@ -343,14 +388,19 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
     engine.resetSeen('note', room.notes)
     setReactions(gather(room.noteReactions))
     setReplies(gatherReplies(room.noteReplies))
-    const editing = document.activeElement?.closest?.<HTMLElement>('[data-note]')?.dataset.note
+    const editing = document.activeElement?.matches('.note > textarea') ? document.activeElement.parentElement?.dataset.note : undefined
     setNotes((ns) => room.notes.map((n) => (n.id === editing ? { ...n, text: ns.find((o) => o.id === n.id)?.text ?? n.text } : n)))
   }, [engine, room])
 
   useEffect(() => {
     const el = layer.current!
-    const off = engine.addView((cam, vw, vh) => {
-      el.style.transform = `translate(${vw / 2 - cam.x * cam.z}px, ${vh / 2 - cam.y * cam.z}px) scale(${cam.z})`
+    const off = engine.addView((cam, pane, k) => {
+      const clip = el.children[k] as HTMLElement | undefined
+      if (!clip) return
+      const inner = clip.firstElementChild as HTMLElement
+      const { x, y, w, h } = pane
+      clip.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`
+      inner.style.transform = `translate(${w / 2 - cam.x * cam.z}px, ${h / 2 - cam.y * cam.z}px) scale(${cam.z})`
     })
     const wheel = (e: WheelEvent) => engine.onWheel(e)
     el.addEventListener('wheel', wheel, { passive: false })
@@ -358,15 +408,17 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
       off()
       el.removeEventListener('wheel', wheel)
     }
-  }, [engine])
+  }, [engine, panes])
 
   // Lets the engine select notes with the selection box and carry them along with a drag.
   useEffect(() => {
     const size = (id: string) => {
-      const el = layer.current?.querySelector<HTMLElement>(`[data-note="${id}"]`)
+      const el = layer.current?.querySelector<HTMLElement>(`[data-note="${CSS.escape(id)}"]`)
       return { w: el?.offsetWidth || NOTE_W * S, h: el?.offsetHeight || S }
     }
-    // Notes turned with the hand last frame, and those easing to where another player moved them.
+    // Each pane draws the same notes, with a different camera. Keep the
+    // animation state shared and apply the same world positions in every copy.
+    const copies = (id: string) => layer.current!.querySelectorAll<HTMLElement>(`[data-note="${CSS.escape(id)}"]`)
     let tilted = new Set<string>()
     let glided = new Set<string>()
     engine.notes = {
@@ -414,23 +466,23 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
           const g = engine.glidePos('note', n.id)
           const up = Math.max(engine.upOf('note', n.id), n.tray ? engine.upOf('tray', n.tray) : 0)
           if (!n.tray && !g && !up && !glided.has(n.id)) continue
-          const el = layer.current?.querySelector<HTMLElement>(`[data-note="${n.id}"]`)
-          if (!el) continue
           // Done easing, it's where it's kept again.
           const p = n.tray ? onTray(n) : g ? { x: g[0], y: g[1] } : { x: n.x, y: n.y }
           if (g && !n.tray) easing.add(n.id)
-          if (p.x != null && el.style.left !== `${p.x}px`) el.style.left = `${p.x}px`
-          if (p.y != null && el.style.top !== `${p.y}px`) el.style.top = `${p.y}px`
-          const ups = up ? String(up) : ''
-          if (el.style.getPropertyValue('--up') !== ups) el.style.setProperty('--up', ups)
-          if (!n.tray) continue
+          if (up) easing.add(n.id)
           const edge = edgeOf(n)
-          if (el.style.getPropertyValue('--edge') !== edge) el.style.setProperty('--edge', edge!)
-          const color = n.tray === engine.traySel ? 'var(--sel)' : (marks ||= engine.markedBy('tray')).get(n.tray!)
-          if (!color) continue
-          lit.set(n.id, color)
-          if (el.style.getPropertyValue('--lit') !== color) el.style.setProperty('--lit', color)
-          if (!('lit' in el.dataset)) el.dataset.lit = ''
+          const color = n.tray && (n.tray === engine.traySel ? 'var(--sel)' : (marks ||= engine.markedBy('tray')).get(n.tray))
+          if (color) lit.set(n.id, color)
+          for (const el of copies(n.id)) {
+            if (p.x != null && el.style.left !== `${p.x}px`) el.style.left = `${p.x}px`
+            if (p.y != null && el.style.top !== `${p.y}px`) el.style.top = `${p.y}px`
+            const ups = up ? String(up) : ''
+            if (el.style.getPropertyValue('--up') !== ups) el.style.setProperty('--up', ups)
+            if (edge && el.style.getPropertyValue('--edge') !== edge) el.style.setProperty('--edge', edge)
+            if (!color) continue
+            if (el.style.getPropertyValue('--lit') !== color) el.style.setProperty('--lit', color)
+            if (!('lit' in el.dataset)) el.dataset.lit = ''
+          }
         }
         for (const el of layer.current?.querySelectorAll<HTMLElement>('[data-lit]') || []) if (!lit.has(el.dataset.note!)) delete el.dataset.lit
         glided = easing
@@ -441,19 +493,19 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
           for (const n of latest.current) {
             const w = engine.noteSway(n.id, n.tray)
             if (!w) continue
-            const el = layer.current?.querySelector<HTMLElement>(`[data-note="${n.id}"]`)
-            if (!el) continue
-            el.style.transformOrigin = `${w[0] - parseFloat(el.style.left)}px ${w[1] - parseFloat(el.style.top)}px`
-            el.style.transform = `rotate(${w[2]}rad)`
+            for (const el of copies(n.id)) {
+              el.style.transformOrigin = `${w[0] - parseFloat(el.style.left)}px ${w[1] - parseFloat(el.style.top)}px`
+              el.style.transform = `rotate(${w[2]}rad)`
+            }
             now.add(n.id)
           }
         }
         for (const id of tilted) {
           if (now.has(id)) continue
-          const el = layer.current?.querySelector<HTMLElement>(`[data-note="${id}"]`)
-          if (!el) continue
-          el.style.transform = ''
-          el.style.transformOrigin = ''
+          for (const el of copies(id)) {
+            el.style.transform = ''
+            el.style.transformOrigin = ''
+          }
         }
         tilted = now
       },
@@ -463,7 +515,12 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
         if (!off.length) return
         const by = new Map(off.map((n) => [n.id, n]))
         setNotes((ns) => ns.map((n) => by.get(n.id) || n))
-        if (save) for (const n of off) saveNote(n)
+        for (const n of off) {
+          if (save) {
+            saveNote(n)
+            engine.trackObj('note', n.id, n)
+          } else engine.seen('note', n.id, n)
+        }
       },
       // Puts a note back as it was (undo and redo).
       put: (note: NoteRow) => {
@@ -480,11 +537,11 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
       },
       // Starts editing a note, with the caret after its text.
       edit: (id) => {
-        const a = layer.current?.querySelector<HTMLTextAreaElement>(`[data-note="${id}"] textarea`)
+        const a = copies(id)[engine.pane]?.querySelector('textarea')
         if (!a) return
         lastClick.current = {}
         engine.setSelection(new Set())
-        a.focus()
+        a.focus({ preventScroll: true })
         a.setSelectionRange(a.value.length, a.value.length)
       },
       // A click selects just this note, a second click soon after edits it.
@@ -510,6 +567,12 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
       sock.on('note-reply-delete', (msg) => setReplies((rs) => withoutReply(rs, msg.id))),
       sock.on('note-delete', (msg) => {
         engine.seen('note', msg.id, null)
+        engine.forget('note', msg.id)
+        if (engine.selNotes.delete(msg.id)) {
+          engine.notes?.select(engine.selNotes)
+          engine.out.marks.call()
+        }
+        if (engine.carry) engine.carry.notes = engine.carry.notes.filter((n) => n.id !== msg.id)
         setNotes((ns) => ns.filter((n) => n.id !== msg.id))
       }),
       sock.on('note', ({ note: incoming, live, client }) => {
@@ -518,12 +581,12 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
         // it's drawn now, as images, trays and pieces do (see glideTo() in engine.ts).
         if (!engine.holds('note', incoming.id)) {
           engine.raise('note', incoming.id, live, client)
-          const el = layer.current?.querySelector<HTMLElement>(`[data-note="${incoming.id}"]`)
+          const el = layer.current?.querySelector<HTMLElement>(`[data-note="${CSS.escape(incoming.id)}"]`)
           const from = el ? [parseFloat(el.style.left), parseFloat(el.style.top)] : null
           if (from?.every(isFinite) && !incoming.tray) engine.glideTo('note', incoming.id, [incoming.x, incoming.y], from)
         }
         setNotes((ns) => {
-          const editing = document.activeElement?.closest?.(`[data-note="${incoming.id}"]`)
+          const editing = document.activeElement?.matches(`[data-note="${CSS.escape(incoming.id)}"] > textarea`)
           const i = ns.findIndex((n) => n.id === incoming.id)
           if (i < 0) return [...ns, incoming]
           const next = [...ns]
@@ -537,9 +600,8 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
 
   useEffect(() => {
     createRef.current = async (clientX, clientY) => {
-      // Notes show in the first pane of a split screen (top left), so one without a place goes in its middle.
-      const first = engine.panes[0]
-      const [wx, wy] = clientX == null ? engine.worldAt(first.w / 2, first.h / 2) : engine.clientToWorld(clientX, clientY!)
+      const pane = clientX == null ? engine.pane : engine.paneAt(...engine.canvasPoint(clientX, clientY!))
+      const [wx, wy] = clientX == null ? engine.toWorld(engine.vw / 2, engine.vh / 2) : engine.clientToWorld(clientX, clientY!)
       const author = await requireName()
       if (!author) return
       const note: NoteRow = {
@@ -552,7 +614,7 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
         created: Date.now(),
       }
       setNotes((ns) => [...ns, note])
-      setFocusId(note.id)
+      setFocus({ id: note.id, pane })
       saveNote(note)
       engine.trackObj('note', note.id, note)
     }
@@ -582,31 +644,38 @@ export const NotesLayer = memo(function NotesLayer({ engine, sock, room, me, nam
   }
 
   return (
-    <div ref={layer} className="notes" style={{ '--u': `${S}px`, '--nw': NOTE_W } as CSSProperties}>
-      {notes.map((n) => (
-        <Note
-          key={n.id}
-          note={n}
-          at={where(n)}
-          edge={edgeOf(n)}
-          engine={engine}
-          focus={focusId === n.id}
-          selected={selected.has(n.id)}
-          mark={marked.get(n.id)}
-          canEdit={!!me}
-          author={nameOf(n.author)}
-          reactions={reactions[n.id]}
-          replies={replies[n.id]}
-          me={me}
-          nameOf={nameOf}
-          ensureName={ensureName}
-          onChange={change}
-          onSave={save}
-          onLive={live}
-          onReact={react}
-          onReply={reply}
-          onDeleteReply={deleteReply}
-        />
+    <div ref={layer} className="notes-layer" style={{ '--u': `${S}px`, '--nw': NOTE_W } as CSSProperties}>
+      {Array.from({ length: panes }, (_, k) => (
+        <div className="notes-clip" key={k}>
+          <div className="notes">
+            {notes.map((n) => (
+              <Note
+                key={n.id}
+                note={n}
+                at={where(n)}
+                edge={edgeOf(n)}
+                engine={engine}
+                pane={k}
+                focus={focus?.id === n.id && focus.pane === k}
+                selected={selected.has(n.id)}
+                mark={marked.get(n.id)}
+                canEdit={!!me}
+                author={nameOf(n.author)}
+                reactions={reactions[n.id]}
+                replies={replies[n.id]}
+                me={me}
+                nameOf={nameOf}
+                ensureName={ensureName}
+                onChange={change}
+                onSave={save}
+                onLive={live}
+                onReact={react}
+                onReply={reply}
+                onDeleteReply={deleteReply}
+              />
+            ))}
+          </div>
+        </div>
       ))}
     </div>
   )

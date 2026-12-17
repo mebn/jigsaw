@@ -68,11 +68,11 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
   const q = {
     pieces: prepare<PieceRow>('SELECT idx AS i, x, y, r, g, by, tray AS t, tray_at AS ta FROM pieces WHERE room_id = ? ORDER BY idx'),
     updatePiece: prepare<{ by: string | null }>(
-      'UPDATE pieces SET x = ?, y = ?, r = ?, g = ?, by = COALESCE(?, by) WHERE room_id = ? AND idx = ? RETURNING by',
+      'UPDATE pieces SET x = ?, y = ?, r = ?, g = ?, by = COALESCE(by, ?) WHERE room_id = ? AND idx = ? RETURNING by',
     ),
     // For counting the connections a move makes, see saveMoves().
-    pieceGroup: prepare<{ g: number }>('SELECT g FROM pieces WHERE room_id = ? AND idx = ?'),
-    hasGroup: prepare<{ one: number }>('SELECT 1 AS one FROM pieces WHERE room_id = ? AND g = ? LIMIT 1'),
+    groupCount: prepare<{ n: number }>('SELECT group_count AS n FROM rooms WHERE id = ?'),
+    undoScore: prepare<{ n: number }>('UPDATE scores SET n = MAX(0, n + ?) WHERE room_id = ? AND player_id = ? RETURNING n'),
     scores: prepare<ScoreRow>('SELECT player_id AS player, n FROM scores WHERE room_id = ? AND n > 0'),
     addScore: prepare<{ n: number }>(`
       INSERT INTO scores (room_id, player_id, n) VALUES (?, ?, ?)
@@ -186,26 +186,25 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
   // were joined: counted here as how many fewer groups the jigsaw has afterwards, so a page can't
   // just claim them. score: whether they count (a fix to pieces left behind doesn't). Returns the
   // player's new score with the pieces when they made any.
-  function saveMoves(roomId: string, list: unknown[], me: string, score: boolean) {
+  function saveMoves(roomId: string, list: unknown[], me: string, score: boolean, undo: boolean) {
     const now = Date.now()
     const out: PieceMove[] = []
     const groups = new Set<number>()
-    // The groups pieces left or joined: those that were there before the moves, and all of them.
-    const before = new Set<number>()
-    const touched = new Set<number>()
     let total: number | undefined
     tx(() => {
+      // Migration 033 tracks the group count as each piece moves. Compare the
+      // endpoints of the transaction, ignoring any intermediate groups.
+      const before = score ? q.groupCount.get(roomId)?.n : undefined
+      const seen = new Set<number>()
       for (const raw of list) {
         const b = loose(raw)
-        const p: PieceMove = { i: num(b.i), x: num(b.x), y: num(b.y), r: num(b.r), g: num(b.g) }
-        const was = score ? q.pieceGroup.get(roomId, p.i) : undefined
-        if (was && was.g !== p.g) {
-          before.add(was.g)
-          touched.add(was.g)
-          // Looked up the first time a group is joined, while it's still as it was.
-          if (!touched.has(p.g) && q.hasGroup.get(roomId, p.g)) before.add(p.g)
-          touched.add(p.g)
-        }
+        const { i, x, y, r, g } = b
+        if (typeof i !== 'number' || !Number.isInteger(i) || seen.has(i) ||
+            typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y) ||
+            typeof r !== 'number' || !Number.isInteger(r) || r < 0 || r > 3 ||
+            typeof g !== 'number' || !Number.isInteger(g) || g < 0 || g >= LIMITS.pieces) continue
+        seen.add(i)
+        const p: PieceMove = { i, x, y, r, g }
         // A piece the jigsaw doesn't have is no move at all.
         const saved = q.updatePiece.get(p.x, p.y, p.r, p.g, b.by === me ? me : null, roomId, p.i)
         if (!saved) continue
@@ -219,9 +218,10 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
         groups.add(p.g)
       }
       if (out.length) snapshot(roomId, now, groups)
-      let made = before.size
-      for (const g of touched) if (q.hasGroup.get(roomId, g)) made--
-      if (made > 0 && me) total = q.addScore.get(roomId, me, made)?.n
+      if (before === undefined || !me) return
+      const made = before - q.groupCount.get(roomId)!.n
+      if (made > 0) total = q.addScore.get(roomId, me, made)?.n
+      else if (undo && made < 0) total = q.undoScore.get(made, roomId, me)?.n
     })
     return { pieces: out, total }
   }
@@ -265,7 +265,7 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
     switch (m.type) {
       case 'moves': {
         if (!Array.isArray(m.pieces)) return
-        const { pieces, total } = saveMoves(roomId, m.pieces.slice(0, LIMITS.pieces), author, !m.fix)
+        const { pieces, total } = saveMoves(roomId, m.pieces.slice(0, LIMITS.pieces), author, !m.fix, !!m.undo)
         if (!pieces.length) return
         relay({
           type: 'moves',

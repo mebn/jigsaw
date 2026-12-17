@@ -63,6 +63,8 @@ export async function send(req: IncomingMessage, res: ServerResponse, reply: Rep
   }
   res.statusCode = reply[0]
   res.setHeader('Content-Type', 'application/json')
+  // Room lists and profiles depend on the caller, even at the same URL.
+  res.setHeader('Cache-Control', 'no-store')
   // The answer depends on what the page takes, so caches keep one per kind.
   res.setHeader('Vary', 'Accept-Encoding')
   const body = Buffer.from(JSON.stringify(reply[1]))

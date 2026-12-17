@@ -9,7 +9,7 @@ export const paths = {
 }
 
 // The jigsaw a path opens, and whether it is the jigsaws page.
-export const roomOf = (path: string) => (path.startsWith('/r/') ? path.slice(3) : null)
+export const roomOf = (path: string) => /^\/r\/([\w-]+)\/?$/.exec(path)?.[1] ?? null
 export const isGallery = (path: string) => path === paths.rooms || path === paths.new
 
 // Every route change goes through here or the back button.
@@ -37,11 +37,15 @@ export function usePath() {
 // the hash (/#/r/<id>), and links from the phone QR code carry a login (/r/<id>#login=<passphrase>),
 // which is taken off the address.
 export function takeLinkLogin() {
-  if (window.location.hash.startsWith('#/')) window.history.replaceState(null, '', window.location.hash.slice(1))
+  if (/^#\/(?![\\/])/.test(window.location.hash)) window.history.replaceState(null, '', window.location.hash.slice(1))
   // The jigsaws page used to have whole lists of its own under /home.
   if (window.location.pathname.startsWith(`${paths.rooms}/`)) window.history.replaceState(null, '', paths.rooms)
   const m = /^#login=(.+)$/.exec(window.location.hash)
   if (!m) return null
   window.history.replaceState(null, '', window.location.pathname + window.location.search)
-  return decodeURIComponent(m[1])
+  try {
+    return decodeURIComponent(m[1])
+  } catch {
+    return null
+  }
 }

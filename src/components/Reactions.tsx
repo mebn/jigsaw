@@ -57,7 +57,7 @@ export default function Reactions({ engine, sock, on, setOn }: ReactionsProps) {
   // R turns reactions on or off, unless a tray is selected: then it renames the tray (see the engine).
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'r' || !isPlainKey(e) || isTyping(e) || overlays.modalOpen() || engine.renamesOnR()) return
+      if (engine.host?.inert || e.key.toLowerCase() !== 'r' || !isPlainKey(e) || isTyping(e) || overlays.modalOpen() || engine.renamesOnR()) return
       setOn((v) => !v)
     }
     window.addEventListener('keydown', key)

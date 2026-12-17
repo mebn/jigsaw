@@ -1,5 +1,15 @@
 # Changelog
 
+## 17 December 2026
+
+- Notes can be edited in every split-screen pane.
+- Clicking away saves a tray name, and `Esc` cancels the edit.
+- Keyboard navigation works more reliably in menus, search and dialogs.
+- Undoing the last connection updates scores and reopens the jigsaw.
+- Pieces return to the table when someone disconnects mid-drag.
+- Unfinished jigsaws no longer show 100% progress.
+- Your email address stays private while you play.
+
 ## 23 November 2026
 
 - The jigsaws page has **All**, **Mine**, **In progress** and **Finished** tabs, loading more as you scroll.

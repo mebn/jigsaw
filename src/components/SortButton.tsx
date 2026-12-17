@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useMenu } from '../lib/overlays.ts'
 import { Chevron } from './icons.tsx'
@@ -29,13 +29,13 @@ export default function SortButton<K extends string>({
   useMenu(open, () => setOpen(false), [menu, btn])
   // Focus goes to the chosen order once the menu is in place, and back to the button as it closes.
   const placed = !!pos
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !placed) return
     const m = menu.current
     m?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus()
     const b = btn.current
     return () => {
-      if (m?.contains(document.activeElement)) b?.focus()
+      if (m?.contains(document.activeElement) || document.activeElement === document.body) b?.focus({ preventScroll: true })
     }
   }, [open, placed])
 

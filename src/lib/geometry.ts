@@ -99,11 +99,15 @@ const WARP: Record<string, number> = { classic: 0.05, wobbly: 0.1, mixed: 0.1, j
 // How far a piece can reach past the middle of its grid cell's edges, in units of the short side.
 const reachFor = (shape: string) => TAB_REACH + (WARP[shape] || 0)
 
+export const MAX_NEW_PIECES = 4000
+
 export function gridFor(count: number, width: number, height: number): { cols: number; rows: number } {
-  const aspect = width / height
-  let cols = Math.max(2, Math.round(Math.sqrt(count * aspect)))
-  let rows = Math.max(2, Math.round(count / cols))
-  return { cols, rows }
+  // Start with the short side so panoramas still get two rows and portrait
+  // pictures get the same cuts as their landscape counterparts.
+  const aspect = Math.max(width, height) / Math.min(width, height)
+  const short = Math.max(2, Math.round(Math.sqrt(count / aspect)))
+  const long = Math.max(short, Math.min(Math.floor(MAX_NEW_PIECES / short), Math.round(count / short)))
+  return width >= height ? { cols: long, rows: short } : { cols: short, rows: long }
 }
 
 // ---- edge profiles --------------------------------------------------------

@@ -181,6 +181,7 @@ const SCHEMA: Record<ClientMessage['type'] | ServerMessage['type'], [number, Sch
       [1, 'pieces', { many: PIECE }],
       [2, 'turns', { many: SPIN }],
       [3, 'fix', 'bool'],
+      [4, 'undo', 'bool'],
     ],
   ],
   marks: [

@@ -79,8 +79,11 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
     [],
   )
   // Opened with R on a tray: straight into its name, selected to type over.
-  useEffect(() => {
-    if (!at.rename) return
+  useLayoutEffect(() => {
+    if (!at.rename) {
+      ref.current?.focus({ preventScroll: true })
+      return
+    }
     nameRef.current?.focus()
     nameRef.current?.select()
   }, [])
@@ -147,13 +150,39 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
   }, [open, pos])
 
   // Escape in the name field drops what was typed there.
-  useMenu(true, () => {
-    if (document.activeElement === nameRef.current) draft.current = null
-    onClose()
-  }, [ref])
+  useMenu(true, onClose, [ref], {
+    onEscape: () => {
+      if (open) {
+        setOpen(null)
+        ref.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus()
+        return
+      }
+      draft.current = null
+      onClose()
+    },
+  })
 
   return (
-    <div ref={ref} className="context-menu" role="menu" style={{ left: pos.left + r.left, top: pos.top + r.top }} onContextMenu={(e) => e.preventDefault()}>
+    <div
+      ref={ref}
+      className="context-menu board-menu"
+      role="menu"
+      tabIndex={-1}
+      style={{ left: pos.left + r.left, top: pos.top + r.top }}
+      onContextMenu={(e) => e.preventDefault()}
+      onKeyDown={(e) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+        const target = e.target as HTMLElement
+        if (target.matches('input')) return
+        e.preventDefault()
+        const menu = target.closest('[role="menu"]')!
+        const choices = [...menu.querySelectorAll<HTMLElement>(':scope > button[role="menuitem"]:enabled')]
+        const i = choices.indexOf(target)
+        const next = e.key === 'ArrowDown' ? i + 1 : (i <= 0 ? choices.length : i) - 1
+        if (menu === ref.current) setOpen(null)
+        choices[next % choices.length]?.focus()
+      }}
+    >
       {tray && (
         <div className="menu-look tray-look">
           <TextField
@@ -221,7 +250,10 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
             data-sub={it.label}
             className={open === it.label ? 'open' : undefined}
             onPointerEnter={() => setOpen(it.label)}
-            onClick={() => setOpen(it.label)}
+            onClick={(e) => {
+              setOpen(it.label)
+              if (!e.detail) requestAnimationFrame(() => subRef.current?.querySelector('button')?.focus())
+            }}
             onKeyDown={(e) => e.key === 'ArrowRight' && (setOpen(it.label), requestAnimationFrame(() => subRef.current?.querySelector('button')?.focus()))}
           >
             <span>{it.label}</span>

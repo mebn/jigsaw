@@ -100,7 +100,7 @@ const KINDS: readonly RoomListKind[] = ['mine', 'finished', 'public', 'publicFin
 const isPublic = (kind: RoomListKind) => kind === 'public' || kind === 'publicFinished'
 // sort when list kind can be sorted that way, else its default.
 const sortFor = (kind: RoomListKind, sort: string | null | undefined) =>
-  (sort && sort in ORDERS[kind] ? sort : Object.keys(ORDERS[kind])[0]) as RoomSort
+  (sort && Object.hasOwn(ORDERS[kind], sort) ? sort : Object.keys(ORDERS[kind])[0]) as RoomSort
 
 // How many of each list the jigsaws page shows before "See all", and how many a page of a list has.
 const HOME = { mine: 40, finished: 10, public: 20 }
@@ -204,7 +204,7 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
       ].join(' AND ')
       const { order, join = '' } = ORDERS[kind][sort]!
       l = {
-        page: prepare<SummaryRow>(`SELECT ${SUMMARY} FROM rooms r ${join} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`),
+        page: prepare<SummaryRow>(`SELECT ${SUMMARY} FROM rooms r ${join} WHERE ${where} ORDER BY ${order}, r.id LIMIT ? OFFSET ?`),
         count: prepare<{ n: number }>(`SELECT COUNT(*) AS n FROM rooms r WHERE ${where}`),
         joined: !!join,
       }
@@ -294,14 +294,24 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
     const small = pictureOf(pictures.thumb)
     const thumb = small ? `data:${small.type};base64,${small.bytes.toString('base64')}` : ''
     const preview = previewBytes(pictures.preview)
-    if (!picture || !Array.isArray(b.pieces) || !b.pieces.length || b.pieces.length > LIMITS.pieces) return fail(400, 'bad request')
+    if (!picture?.bytes.length || !b || !Array.isArray(b.pieces) || !b.pieces.length || b.pieces.length > LIMITS.pieces) return fail(400, 'bad request')
+    // The engine indexes one placement per grid cell. Never save a room it can't load.
+    const { cols, rows, width, height, pieces } = b
+    const positive = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+    if (!positive(cols) || !positive(rows) || cols * rows !== pieces.length || !positive(width) || !positive(height)) return fail(400, 'invalid grid')
+    const indices = new Set<number>()
+    for (const p of pieces) {
+      if (!p || !Number.isInteger(p.i) || p.i < 0 || p.i >= pieces.length || indices.has(p.i) ||
+          !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isInteger(p.r) || p.r < 0 || p.r > 3 ||
+          !Number.isInteger(p.g) || p.g < 0 || p.g >= pieces.length) return fail(400, 'invalid piece')
+      indices.add(p.i)
+    }
     // The creator proves who they are with their passphrase, and becomes the owner.
     const owner = players.whoIs(b.passphrase, ip)
     if (!owner) return fail(403, 'log in to create a jigsaw')
     // A private jigsaw's link is all it takes to join, so it gets an id too long to guess.
     const hidden = !!b.private
     const id = hidden ? randomBytes(12).toString('base64url') : randomUUID().slice(0, 8)
-    const pieces = b.pieces
     // The cells of a long piece start out in one group, so there are as many pieces as groups.
     const groups = new Set(pieces.map((p) => p.g)).size
     tx(() => {
@@ -309,12 +319,12 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
         id,
         printable(String(b.name || '')).trim().slice(0, LIMITS.roomName) || 'Jigsaw',
         Date.now(),
-        Number(b.cols) | 0,
-        Number(b.rows) | 0,
+        cols,
+        rows,
         String(b.shape),
         Number(b.seed) | 0,
-        Number(b.width),
-        Number(b.height),
+        width,
+        height,
         picture.type,
         owner.id,
         hidden ? 1 : 0,
@@ -389,6 +399,8 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
       return ok({ ok: true })
     }
     const b = await readJson<{ passphrase: string; players: string[]; seconds: number; client: string }>(req)
+    // Reading the request yielded to other calls, including a possible deletion.
+    if (!q.room.get(id)) return fail(404, 'not found')
     const who = players.whoIs(b.passphrase, ipOf(req))
     // Only the player who created the jigsaw may delete it; old jigsaws have no owner.
     if (route === 'DELETE ') {

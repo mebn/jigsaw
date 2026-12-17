@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { api, dataUrlBlob } from '../lib/api.ts'
 import { renderPreview } from '../lib/preview.ts'
-import { SHAPES, buildPuzzle, gridFor, outlinePath, samplePiecePath, scatter } from '../lib/geometry.ts'
+import { MAX_NEW_PIECES as MAX, SHAPES, buildPuzzle, gridFor, outlinePath, samplePiecePath, scatter } from '../lib/geometry.ts'
 import { useApp } from '../lib/app.ts'
 import { navigate, paths } from '../lib/router.ts'
 import { Arrow, Close, Lock, Upload } from '../components/icons.tsx'
@@ -11,7 +11,6 @@ import { Arrow, Close, Lock, Upload } from '../components/icons.tsx'
 type Shape = (typeof SHAPES)[number]
 
 const MIN = 4
-const MAX = 4000
 // The slider is logarithmic: 0..100 maps to MIN..MAX pieces.
 const toCount = (v: number) => Math.round(Math.exp(Math.log(MIN) + ((Math.log(MAX) - Math.log(MIN)) * v) / 100))
 const toSlider = (n: number) => ((Math.log(n) - Math.log(MIN)) / (Math.log(MAX) - Math.log(MIN))) * 100
@@ -41,8 +40,8 @@ function loadImage(file: File) {
 async function encode(img: HTMLImageElement, maxSide: number, quality: number) {
   const k = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight))
   const c = document.createElement('canvas')
-  c.width = Math.round(img.naturalWidth * k)
-  c.height = Math.round(img.naturalHeight * k)
+  c.width = Math.max(1, Math.round(img.naturalWidth * k))
+  c.height = Math.max(1, Math.round(img.naturalHeight * k))
   const ctx = c.getContext('2d')!
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, c.width, c.height)
@@ -83,8 +82,8 @@ function Preview({ img, cols, rows, shape, seed }: PreviewProps) {
   const ref = useRef<HTMLCanvasElement>(null)
   const paint = (c: HTMLCanvasElement, width: number, height: number) => {
     const k = Math.min(width / img.naturalWidth, height / img.naturalHeight)
-    const w = Math.round(img.naturalWidth * k)
-    const h = Math.round(img.naturalHeight * k)
+    const w = Math.max(1, Math.round(img.naturalWidth * k))
+    const h = Math.max(1, Math.round(img.naturalHeight * k))
     const dpr = window.devicePixelRatio || 1
     c.width = w * dpr
     c.height = h * dpr
@@ -112,8 +111,8 @@ function Preview({ img, cols, rows, shape, seed }: PreviewProps) {
     let size = ''
     const draw = () => {
       const width = box.clientWidth
-      const height = Math.max(200, box.clientHeight)
-      if (!width || `${width}x${height}` === size) return
+      const height = box.clientHeight
+      if (!width || !height || `${width}x${height}` === size) return
       size = `${width}x${height}`
       paint(c, width, height)
     }
@@ -125,9 +124,8 @@ function Preview({ img, cols, rows, shape, seed }: PreviewProps) {
   return <canvas ref={ref} />
 }
 
-// The new jigsaw form, in a window over the jigsaws page, in one column: the image large at the
-// top, and under it the settings: how many pieces, their shape and whether it's private. The
-// Create button goes in slot, in the window's header.
+// The new jigsaw form has a preview and settings for piece count, shape and privacy.
+// The Create button goes in the slot in the window's header.
 export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
   const { requireName, currentPlayer } = useApp()
   const [img, setImg] = useState<HTMLImageElement | null>(null)
@@ -139,7 +137,10 @@ export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
   const [hidden, setHidden] = useState(false)
   const [over, setOver] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [error, setError] = useState('')
+  const [reading, setReading] = useState(false)
+  const request = useRef(0)
+  useEffect(() => () => { request.current++ }, [])
   const [seed] = useState(() => (Math.random() * 2 ** 31) | 0)
   const input = useRef<HTMLInputElement>(null)
 
@@ -147,12 +148,26 @@ export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
   const slider = toSlider(count)
 
   const pick = async (file: File | undefined) => {
-    if (!file || !file.type.startsWith('image/')) return
-    const image = await loadImage(file)
-    setImg(image)
+    if (!file || busy) return
+    const n = ++request.current
+    setReading(true)
+    setError('')
+    input.current!.value = ''
+    try {
+      const image = await loadImage(file)
+      if (!image.naturalWidth || !image.naturalHeight) throw new Error('Empty picture')
+      if (request.current === n) setImg(image)
+    } catch {
+      if (request.current === n) setError("Couldn't read that picture. Try another image.")
+    } finally {
+      if (request.current === n) setReading(false)
+    }
   }
 
   const clear = () => {
+    request.current++
+    setReading(false)
+    setError('')
     setImg(null)
     input.current!.value = ''
   }
@@ -174,30 +189,39 @@ export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
   }, [])
 
   const create = async () => {
-    if (!img || busy) return
-    if (!(await requireName())) return
+    if (!img || busy || reading) return
+    const n = ++request.current
     setBusy(true)
-    setFailed(false)
+    setError('')
     try {
+      const owner = await requireName()
+      if (!owner || request.current !== n) return
       const [full, thumb] = await Promise.all([encode(img, maxSide(grid.cols, grid.rows), 0.9), encode(img, 480, 0.8)])
+      const player = currentPlayer()
+      if (request.current !== n || player?.id !== owner || location.pathname !== paths.new) return
       const room = { cols: grid.cols, rows: grid.rows, width: full.width, height: full.height, shape, seed, longPieces: false }
       const { id } = await api.create(
-        { ...room, name: 'Jigsaw', private: hidden, pieces: scatter(room), passphrase: currentPlayer()?.passphrase },
+        { ...room, name: 'Jigsaw', private: hidden, pieces: scatter(room), passphrase: player.passphrase },
         { image: full.blob, thumb: thumb.blob, preview: dataUrlBlob(renderPreview(img)) },
       )
-      navigate(paths.room(id))
+      if (request.current === n && location.pathname === paths.new) navigate(paths.room(id), true)
     } catch {
+      setError("Couldn't make the jigsaw. Try again.")
+    } finally {
       setBusy(false)
-      setFailed(true)
     }
   }
 
   return (
-    <section className="create">
+    <section className="create" inert={busy}>
       <div
         className={`stage${over ? ' over' : ''}${img ? ' has' : ''}`}
         onClick={() => input.current!.click()}
-        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && input.current!.click()}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+          e.preventDefault()
+          input.current!.click()
+        }}
         role="button"
         tabIndex={0}
         title={img ? 'Change image (or paste one)' : 'Upload, drop or paste an image'}
@@ -242,6 +266,7 @@ export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
         )}
       </div>
 
+      {error && <p className="modal-error" role="alert">{error}</p>}
       <div className="create-side">
         <section className="create-part">
           <h2 className="label">Pieces</h2>
@@ -316,13 +341,12 @@ export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
             <span className="toggle-knob" />
           </span>
         </button>
-        {failed && <p className="modal-error">Couldn't make the jigsaw, try again.</p>}
       </div>
 
       {slot &&
         createPortal(
-          <button className="primary new-btn create-btn" onClick={create} disabled={!img || busy} title={img ? 'Create jigsaw' : 'Choose a picture first'}>
-            {busy ? (
+          <button className="primary new-btn create-btn" onClick={create} disabled={!img || busy || reading} title={img ? 'Create jigsaw' : 'Choose a picture first'}>
+            {busy || reading ? (
               <span className="spin" />
             ) : (
               <>

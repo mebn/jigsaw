@@ -119,7 +119,7 @@ export const api = {
   // sent in a way that outlives it.
   time: (id: string, passphrase: string, seconds: number, beacon = false) => {
     const body = JSON.stringify({ client: clientId, passphrase, seconds })
-    if (beacon && navigator.sendBeacon) return navigator.sendBeacon(`/api/rooms/${id}/time`, body)
+    if (beacon && navigator.sendBeacon?.(`/api/rooms/${id}/time`, body)) return true
     return fetch(`/api/rooms/${id}/time`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(
       () => {},
     )
@@ -136,23 +136,33 @@ export interface RoomSocket {
   on: <T extends ServerMessage['type']>(type: T, fn: Listener<T>) => () => void
   // Tells the room who is logged in now, after a login or logout (each connect does it anyway).
   hello: () => void
+  // Resume queued changes once the table, notes and clocks have loaded this snapshot.
+  resume: (room: RoomDetails) => void
   close: () => void
 }
 
-const transient = (msg: ClientMessage) => ('live' in msg && msg.live) || msg.type === 'live' || msg.type === 'grab' || msg.type === 'sway' || msg.type === 'cursor' || msg.type === 'clock'
+const transient = (msg: ClientMessage) =>
+  ('live' in msg && msg.live) || ['live', 'grab', 'sway', 'cursor', 'clock', 'marks', 'ink', 'react'].includes(msg.type)
 
-// passphrase: the login of who is logged in on this page right now, told to the room on every
-// connect. onOpen(reconnect) fires on every connect.
-export function openRoomSocket(id: string, passphrase: () => string | null, onOpen?: (reconnect: boolean) => void): RoomSocket {
+// Subscribe before fetching the table. Changes arriving while the HTTP response, picture
+// or renderer is loading are replayed after all listeners have mounted.
+export function openRoomSocket(id: string, passphrase: () => string | null, onRoom: (room: RoomDetails) => void): RoomSocket {
   let ws: WebSocket | null = null
   let dead = false
   let retry = 0
   let timer = 0
-  let opened = false
-  const queue: ClientMessage[] = []
+  let refreshTimer = 0
+  let generation = 0
+  let writes = 0
+  let waiting: RoomDetails | null = null
+  let paused = true
+  const incoming: ServerMessage[] = []
+  const queue: { msg: ClientMessage; as: string | null }[] = []
   const listeners = new Map<string, Set<(msg: ServerMessage) => void>>()
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  // As protobuf (see shared/wire.ts). A message that can't go is a bug, and left out.
+  const dispatch = (msg: ServerMessage) => {
+    for (const fn of listeners.get(msg.type) || []) fn(msg)
+  }
   const put = (msg: ClientMessage) => {
     try {
       ws!.send(encode(msg))
@@ -160,37 +170,88 @@ export function openRoomSocket(id: string, passphrase: () => string | null, onOp
       console.error(e)
     }
   }
-  const hello = () => {
-    if (ws?.readyState === WebSocket.OPEN) put({ type: 'hello', passphrase: passphrase() })
+  let loggedIn: string | null | undefined
+  const hello = (as = passphrase()) => {
+    if (ws?.readyState === WebSocket.OPEN && loggedIn !== as) {
+      put({ type: 'hello', passphrase: as })
+      loggedIn = as
+    }
+  }
+
+  const refresh = async () => {
+    const n = ++generation
+    const before = writes
+    // A retry gets a new snapshot including everything before this request.
+    // Drop the older backlog so it cannot overwrite newer local changes.
+    incoming.length = 0
+    const room = await api.room(id).catch(() => null)
+    if (dead || n !== generation) return
+    if (!room) {
+      // A deleted room is reported by the socket. Retry temporary HTTP failures.
+      refreshTimer = setTimeout(refresh, 1500)
+      return
+    }
+    // A local edit made while fetching isn't echoed to us. Don't roll it back.
+    if (before !== writes) return void refresh()
+    waiting = room
+    onRoom(room)
   }
   const open = () => {
-    ws = new WebSocket(`${proto}//${location.host}/api/ws?room=${id}&client=${clientId}`)
+    ws = new WebSocket(`${proto}//${location.host}/api/ws?room=${encodeURIComponent(id)}&client=${clientId}`)
     ws.binaryType = 'arraybuffer'
     ws.onopen = () => {
+      if (dead) return
       retry = 0
+      clearTimeout(refreshTimer)
+      loggedIn = undefined
+      paused = true
+      waiting = null
+      incoming.length = 0
+      for (const { msg, as } of queue.splice(0)) {
+        hello(as)
+        put(msg)
+      }
       hello()
-      for (const msg of queue.splice(0)) put(msg)
-      onOpen?.(opened)
-      opened = true
+      void refresh()
     }
     ws.onmessage = (e: MessageEvent<ArrayBuffer | string>) => {
-      if (typeof e.data === 'string') return
+      if (dead || typeof e.data === 'string') return
       const msg = decode(new Uint8Array(e.data)) as ServerMessage | null
-      if (!msg) return
+      if (!msg || msg.client === clientId) return
       if (msg.type === 'build') newBuild(msg.build)
-      else if (msg.client !== clientId) for (const fn of listeners.get(msg.type) || []) fn(msg)
+      else if (msg.type === 'deleted') {
+        dead = true
+        clearTimeout(timer)
+        clearTimeout(refreshTimer)
+        dispatch(msg)
+        ws?.close()
+      } else if (paused) incoming.push(msg)
+      else dispatch(msg)
     }
     ws.onclose = () => {
       if (dead) return
+      clearTimeout(timer)
       timer = setTimeout(open, Math.min(5000, 300 * 2 ** retry++))
     }
   }
+  // Still allow the table to load if the socket is slow or unavailable.
+  refreshTimer = setTimeout(refresh, 1000)
   open()
   return {
     hello,
+    resume: (room) => {
+      if (dead || room !== waiting) return
+      waiting = null
+      paused = false
+      for (const msg of incoming.splice(0)) dispatch(msg)
+    },
     send: (msg) => {
-      if (ws?.readyState === WebSocket.OPEN) put(msg)
-      else if (!transient(msg)) queue.push(msg)
+      if (dead) return
+      if (!transient(msg)) writes++
+      if (ws?.readyState === WebSocket.OPEN) {
+        hello()
+        put(msg)
+      } else if (!transient(msg)) queue.push({ msg: structuredClone(msg), as: passphrase() })
     },
     on: (type, fn) => {
       const set = listeners.get(type) || new Set()
@@ -202,7 +263,10 @@ export function openRoomSocket(id: string, passphrase: () => string | null, onOp
     close: () => {
       dead = true
       clearTimeout(timer)
+      clearTimeout(refreshTimer)
       ws?.close()
+      listeners.clear()
+      incoming.length = queue.length = 0
     },
   }
 }

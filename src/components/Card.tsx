@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import type { CSSProperties, MouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { formatDuration, plural } from '../lib/format.ts'
+import { formatDuration, plural, progressPercent } from '../lib/format.ts'
 import { paths } from '../lib/router.ts'
 
 // What a jigsaw's picture and the line under it need, from the jigsaws page or a player's window.
@@ -43,7 +43,7 @@ function infoParts(r: ArtRoom) {
         ...hidden,
       ]
     : [
-        { text: `${Math.round(r.progress * 100)}% done`, title: 'Pieces connected' },
+        { text: `${progressPercent(r.progress)}% done`, title: 'Pieces connected' },
         ...(r.online ? [{ text: `${r.online} playing`, title: 'Playing now' }] : []),
         pieces,
         ...hidden,
@@ -146,7 +146,7 @@ export function Tile({ r, i, onPick, children, below, extra }: TileProps) {
       onClick={(e) => onPick(e, r.id)}
       onPointerMove={tilt}
       onPointerLeave={untilt}
-      aria-label={r.done ? 'Finished jigsaw' : `Jigsaw, ${Math.round(r.progress * 100)}% done`}
+      aria-label={r.done ? 'Finished jigsaw' : `Jigsaw, ${progressPercent(r.progress)}% done`}
     >
       <span className="pic">{children}</span>
       {below}

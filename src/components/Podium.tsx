@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { useOverlay } from '../lib/overlays.ts'
+import { useDialog } from '../lib/overlays.ts'
 import { PODIUM_ORDER } from '../lib/share.ts'
 import { calmMotion } from '../lib/motion.ts'
 import { formatTime } from '../lib/format.ts'
@@ -24,7 +24,7 @@ export default function Podium({ ranked, closing, onClose, onShare }: PodiumProp
   const box = useRef<HTMLDivElement>(null)
   const stands = useRef<HTMLDivElement>(null)
 
-  useOverlay(!closing, onClose, { modal: true })
+  const { ref } = useDialog(!closing, onClose)
 
   useEffect(() => {
     if (calmMotion()) return
@@ -46,8 +46,8 @@ export default function Podium({ ranked, closing, onClose, onShare }: PodiumProp
 
   const top = ranked.slice(0, 3)
   return createPortal(
-    <div className={`modal-bg podium-bg${closing ? ' closing' : ''}`} onPointerDown={onClose}>
-      <div className="podium" role="dialog" aria-label="Podium" ref={box}>
+    <div ref={ref} tabIndex={-1} inert={closing} className={`modal-bg podium-bg${closing ? ' closing' : ''}`} onPointerDown={onClose}>
+      <div className="podium" role="dialog" aria-modal="true" aria-label="Podium" ref={box}>
         <div className="podium-stands" ref={stands}>
           {PODIUM_ORDER.filter((place) => top[place]).map((place) => {
             const p = top[place]

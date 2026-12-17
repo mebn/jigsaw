@@ -29,7 +29,7 @@ export default function Tooltips() {
     const show = (el: HTMLElement, now: boolean) => {
       clearTimeout(timer)
       const go = () => {
-        if (!el.isConnected || !el.dataset.tip) return
+        if (!el.isConnected || !el.dataset.tip || el.closest('[inert]')) return hide()
         shown = true
         setTip(read(el))
       }
@@ -58,8 +58,14 @@ export default function Tooltips() {
       }
     }
     // The text can change while the card shows, as when a button is switched on with its shortcut.
-    const mo = new MutationObserver(() => cur && shown && setTip(read(cur)))
-    mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-tip', 'data-key'] })
+    const mo = new MutationObserver((changes) => {
+      if (!cur) return
+      if (!cur.isConnected || !cur.dataset.tip || cur.closest('[inert]')) return hide()
+      if (shown && changes.some((change) => change.target === cur && change.type === 'attributes')) setTip(read(cur))
+    })
+    mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-tip', 'data-key', 'inert'] })
+    document.documentElement.addEventListener('pointerleave', hide)
+    document.addEventListener('scroll', hide, true)
     document.addEventListener('pointerover', over)
     document.addEventListener('pointerdown', hide, true)
     document.addEventListener('focusin', focus)
@@ -69,6 +75,8 @@ export default function Tooltips() {
     return () => {
       clearTimeout(timer)
       mo.disconnect()
+      document.documentElement.removeEventListener('pointerleave', hide)
+      document.removeEventListener('scroll', hide, true)
       document.removeEventListener('pointerover', over)
       document.removeEventListener('pointerdown', hide, true)
       document.removeEventListener('focusin', focus)
