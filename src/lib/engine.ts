@@ -5590,7 +5590,7 @@ export class Engine {
       // Turned around the pointer while it swings in the hand (see swing()).
       const [rx, ry, ra] = this.swayed('ref', ref.id, ref.x, ref.y)
       const rect = [sx(rx - w / 2), sy(ry - h / 2), sx(rx + w / 2), sy(ry + h / 2)]
-      gRefs.put(rect, premul(rgba(on ? this.colors.sel : mark || this.colors.dot)), (on || mark ? 3 : 1) * dpr, ref.opacity ?? 1, this.refTrim(ref), ra)
+      gRefs.put(rect, premul(rgba(on ? this.colors.sel : mark || this.colors.dot)), (on || mark ? 3 : 1) * dpr, ref.opacity ?? 1, this.refTrim(ref), ra, this.upOf('ref', ref.id))
     }
 
     const R = this.radius
@@ -5614,8 +5614,6 @@ export class Engine {
     const trayed = [0, gp.count]
     const trayedUp = [gp.count, 0]
     if (upShown) lying(fr.up, fr.nUp)
-    trayedUp[1] = gp.count - trayedUp[0]
-    const lift = [gp.count, 0]
     // Carried pieces (ours and others'), as they're drawn: x, y, angle and scale in fr.dx, dy, da and
     // ds, for the pieces stamped with this frame's stamp. Outlines use these, so they fit the pieces
     // while they're lifted, carried and put down again. Those riding in a moved tray come first,
@@ -5664,10 +5662,10 @@ export class Engine {
     }
     ours(true)
     theirs(true)
-    const shade = [gp.count, 0]
+    trayedUp[1] = gp.count - trayedUp[0]
+    const lift = [gp.count, 0]
     ours(false)
     theirs(false)
-    shade[1] = gp.count - shade[0]
     lift[1] = gp.count - lift[0]
     // The outlined pieces exactly as they're drawn, and the box around them on the screen. Those
     // in skip are left out.
@@ -5764,8 +5762,8 @@ export class Engine {
     // One shadow for everything lifted: pieces, and trays being moved.
     let lv = Math.max(this.lift && !this.lift.tray ? this.lift.value : 0, rvalue)
     for (const t of this.trays) lv = Math.max(lv, this.upOf('tray', t.id))
-    const l = lv > 0 ? { value: lv } : null
     this.gpu!.frame({
+      dpr,
       W: this.pw,
       H: this.ph,
       pane: this.split ? { x: this.panes[pane].dx, y: this.panes[pane].dy, clear: !pane } : undefined,
@@ -5776,7 +5774,7 @@ export class Engine {
       refs: gRefs,
       still: { data: this.gStill.data, count: this.gStill.count, ver: this.stillVer },
       pieces: gp,
-      seg: { trayed, trayedUp, lift, shade, sel, hl },
+      seg: { trayed, trayedUp, lift, sel, hl },
       selBox,
       hlBox,
       extra,
@@ -5785,7 +5783,7 @@ export class Engine {
       hlOver: !!this.drag,
       outline: [2.5 * dpr, 0.5 * dpr],
       selUnder: !!this.drag,
-      shadow: l && { color: rgba(this.colors.shadow), blur: (4 + 26 * l.value) * dpr, ox: (1 + 7 * l.value) * dpr, oy: (2 + 16 * l.value) * dpr },
+      shadow: { color: rgba(this.colors.shadow), lift: lv },
     })
   }
 

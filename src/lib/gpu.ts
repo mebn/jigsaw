@@ -7,6 +7,7 @@
 //   An atlas of shapes cuts each piece out with a sharp edge at any zoom (see sprites.ts),
 // - the selection and hover outlines: the pieces' silhouettes go into a mask, which is grown by the
 //   outline's width and has the silhouettes, grown a little, cut back out,
+// - one soft shadow per layer of resting pieces, from their combined silhouette,
 // - the drop shadow of lifted pieces: their silhouettes at a third of the resolution, blurred.
 //
 // Positions reach the GPU in device pixels, worked out on the CPU, except for the pieces lying still on
@@ -47,6 +48,7 @@ export interface GpuOutline {
 }
 // What frame() draws (see there).
 interface GpuFrame {
+  dpr: number
   W: number
   H: number
   cam: readonly number[]
@@ -58,7 +60,7 @@ interface GpuFrame {
   // The pieces lying on the table, in world units, and a number that changes whenever they do.
   still: GpuInstances & { ver: number }
   pieces: GpuInstances
-  seg: { trayed: GpuRange; trayedUp: GpuRange; lift: GpuRange; shade: GpuRange; sel: GpuRange; hl: GpuRange }
+  seg: { trayed: GpuRange; trayedUp: GpuRange; lift: GpuRange; sel: GpuRange; hl: GpuRange }
   selBox: ScreenBox
   hlBox: ScreenBox
   selColor: Rgba
@@ -67,7 +69,7 @@ interface GpuFrame {
   extra?: GpuOutline[]
   selUnder?: boolean
   hlOver?: boolean
-  shadow: { color: Rgba; blur: number; ox: number; oy: number } | null
+  shadow: { color: Rgba; lift: number }
   // Where on the canvas this frame goes, for split screen: its top left corner (device pixels), and
   // whether it clears the canvas first (the first pane does, the others draw beside it). W and H are
   // then the pane's size. Default: all of it.
@@ -81,6 +83,9 @@ type PipeName =
   | 'ref'
   | 'piece'
   | 'pieceWorld'
+  | 'rest'
+  | 'restWorld'
+  | 'restShadow'
   | 'maskR'
   | 'maskG'
   | 'shadowMask'
@@ -96,7 +101,7 @@ interface ExtraMask {
 }
 
 // Floats per instance: pieces [m00 m01 m10 m11 x y cell], trays [rect fill stroke (radius width
-// lift angle)], images [rect border (width opacity angle -) part]. An angle (radians) turns the box
+// lift angle)], images [rect border (width opacity angle lift) part]. An angle (radians) turns the box
 // around its middle. The instance classes below write them.
 const PIECE_FLOATS = 7
 const TRAY_FLOATS = 16
@@ -181,7 +186,7 @@ export class RefInstances extends Instances {
   }
   // An image's box (device px), its border, how see-through it is, the part of the picture that
   // shows ([x, y, w, h] as fractions of it), and how far it's turned around its middle (radians).
-  put(rect: readonly number[], border: readonly number[], width: number, opacity: number, part: readonly number[], angle = 0) {
+  put(rect: readonly number[], border: readonly number[], width: number, opacity: number, part: readonly number[], angle = 0, lift = 0) {
     const k = this.next()
     const d = this.data
     for (let j = 0; j < 4; j++) {
@@ -192,11 +197,12 @@ export class RefInstances extends Instances {
     d[k + 8] = width
     d[k + 9] = opacity
     d[k + 10] = angle
-    d[k + 11] = 0
+    d[k + 11] = lift
   }
 }
 
-// The shadow mask's resolution, as a fraction of the screen's.
+// Device pixels per lifted shadow texel and CSS pixels per resting shadow texel.
+const REST_K = 2
 const SHADOW_K = 3
 
 const COMMON = /* wgsl */ `
@@ -208,13 +214,14 @@ struct U {
   // Sprite size (pixels), sprites per row, sprites per page.
   s2: vec4f,
   bg: vec4f,
-  // The world point at the middle of the screen, device pixels per world unit.
+  // The world point at the middle of the screen, device pixels per world unit and per CSS pixel.
   cam: vec4f,
   // The screen's top left corner on the canvas (device pixels; not 0 for most panes of a split
   // screen), and the size of the screen sized textures (the mask), which hold it from their corner.
   pane: vec4f,
   // Picture size in world units, columns and rows.
   picture: vec4f,
+  shadow: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
@@ -241,6 +248,16 @@ fn box(d: vec2f, hs: vec2f, r: f32) -> f32 {
   return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// The outer shadow of a tray or reference image. Keep the offset in screen space as the
+// object turns, and cut out the interior so translucent objects keep their colour.
+fn boxShadow(q: vec2f, hs: vec2f, r: f32, edge: f32, lift: f32) -> vec4f {
+  let offset = vec2f(1.0 + 7.0 * lift, 2.0 + 16.0 * lift) * u.cam.w;
+  let blur = (4.0 + 26.0 * lift) * u.cam.w;
+  let shifted = q - dpdx(q) * offset.x - dpdy(q) * offset.y;
+  let opacity = smoothstep(-blur, blur, -box(shifted, hs, r));
+  return u.shadow * (opacity * clamp(edge + 0.5, 0.0, 1.0));
+}
+
 // One triangle covering the screen.
 @vertex fn vsFull(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
   return vec4f(f32(vi & 1u) * 4.0 - 1.0, f32(vi >> 1u) * 4.0 - 1.0, 0.0, 1.0);
@@ -264,7 +281,7 @@ struct O {
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4f, @location(1) fill: vec4f,
               @location(2) stroke: vec4f, @location(3) prm: vec4f) -> O {
-  let e = prm.y * 0.5 + 1.0;
+  let e = prm.y * 0.5 + 7.0 * u.cam.w;
   let hs = (rect.zw - rect.xy) * 0.5;
   let q = mix(-hs - e, hs + e, corner(vi));
   var o: O;
@@ -280,7 +297,9 @@ struct O {
   let s = box(i.d, i.hs, i.prm.x);
   let f = clamp(0.5 - s, 0.0, 1.0);
   let k = clamp(i.prm.y * 0.5 + 0.5 - abs(s), 0.0, 1.0);
-  return i.stroke * k + i.fill * f * (1.0 - i.stroke.a * k);
+  // As the tray lifts, its moving shadow takes over.
+  let shadow = boxShadow(i.d, i.hs, i.prm.x, s, 0.0) * (1.0 - i.prm.z);
+  return i.stroke * k + (i.fill * f + shadow) * (1.0 - i.stroke.a * k);
 }
 // A lifted tray's shape in the shadow mask, as strong as it's lifted (prm.z).
 @fragment fn fsMask(i: O) -> @location(0) vec4f {
@@ -299,10 +318,11 @@ struct O {
   @location(4) @interpolate(flat) bw: f32,
   @location(5) @interpolate(flat) op: f32,
   @location(6) @interpolate(flat) part: vec4f,
+  @location(7) @interpolate(flat) lift: f32,
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4f, @location(1) border: vec4f,
               @location(2) prm: vec4f, @location(3) part: vec4f) -> O {
-  let e = prm.x * 0.5 + 1.0;
+  let e = prm.x * 0.5 + (7.0 + 43.0 * prm.w) * u.cam.w;
   let hs = (rect.zw - rect.xy) * 0.5;
   let q = mix(-hs - e, hs + e, corner(vi));
   var o: O;
@@ -314,13 +334,15 @@ struct O {
   o.border = border;
   o.bw = prm.x;
   o.op = prm.y;
+  o.lift = prm.w;
   return o;
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let s = box(i.d, i.hs, 0.0);
   let img = textureSample(tex, samp, clamp(i.uv, i.part.xy, i.part.xy + i.part.zw)) * clamp(0.5 - s, 0.0, 1.0) * i.op;
   let k = clamp(i.bw * 0.5 + 0.5 - abs(s), 0.0, 1.0);
-  return i.border * k + img * (1.0 - i.border.a * k);
+  let shadow = boxShadow(i.d, i.hs, 0.0, s, i.lift) * i.op;
+  return i.border * k + (img + shadow) * (1.0 - i.border.a * k);
 }
 `
 
@@ -328,6 +350,7 @@ const PIECE = /* wgsl */ `
 // How far a piece's shape's distance reaches either side of its outline, in sprite pixels (see
 // SDF_R in sprites.ts).
 const SDF_R = ${SDF_R}.0;
+override restShadow: bool = false;
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var shapes: texture_2d_array<f32>;
 // Each piece's four corners, two vec4s each: the corner in sprite pixels and the outward normal of
@@ -347,7 +370,13 @@ fn piece(vi: u32, m: vec4f, pos: vec2f, cell: u32) -> O {
   let c = corner(vi);
   let l = (c - 0.5) * u.s0.zw;
   var o: O;
-  o.p = clip(vec2f(m.x * l.x + m.z * l.y, m.y * l.x + m.w * l.y) + pos);
+  var center = pos;
+  if (restShadow) {
+    // The light stays above and to the left as pieces turn. Limit the offset for tiny pieces.
+    let scale = min(u.cam.w, min(u.s0.z, u.s0.w) * length(m.xy) * 0.03);
+    center += vec2f(1.0, 2.0) * scale;
+  }
+  o.p = clip(vec2f(m.x * l.x + m.z * l.y, m.y * l.x + m.w * l.y) + center);
   let perRow = u32(u.s2.z);
   let perPage = u32(u.s2.w);
   let k = cell % perPage;
@@ -423,6 +452,18 @@ const POST = /* wgsl */ `
 @group(1) @binding(0) var src: texture_2d<f32>;
 struct P { a: vec4f, b: vec4f, c: vec4f }
 @group(1) @binding(1) var<uniform> pu: P;
+
+// Blur the combined silhouette once. Four bilinear samples give a small tent filter.
+@fragment fn fsRestShadow(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let texel = 1.0 / vec2f(textureDimensions(src));
+  let uv = (p.xy - u.pane.xy) * texel / (${REST_K}.0 * u.cam.w);
+  let d = texel * 0.65;
+  let a = textureSampleLevel(src, samp, uv - d, 0.0).r
+        + textureSampleLevel(src, samp, uv + d, 0.0).r
+        + textureSampleLevel(src, samp, uv + vec2f(-d.x, d.y), 0.0).r
+        + textureSampleLevel(src, samp, uv + vec2f(d.x, -d.y), 0.0).r;
+  return u.shadow * (0.25 * a);
+}
 
 // a: direction (x, y), sigma and reach in texels; b: the texture's size.
 @fragment fn fsBlur(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -585,23 +626,30 @@ async function makeCore(): Promise<GpuCore> {
     return attributes
   }
   const pieceBuffers: GPUVertexBufferLayout[] = [{ arrayStride: PIECE_FLOATS * 4, stepMode: 'instance', attributes: attrs('float32x4', 'float32x2', 'uint32') }]
-  const pipe = (m: GPUShaderModule, vs: string, fs: string, buffers: GPUVertexBufferLayout[], target: GPUColorTargetState, layoutGroups: GPUBindGroupLayout[]) =>
+  const pipe = (m: GPUShaderModule, vs: string, fs: string, buffers: GPUVertexBufferLayout[], target: GPUColorTargetState, layoutGroups: GPUBindGroupLayout[], constants?: Record<string, number>) =>
     d.createRenderPipelineAsync({
       layout: layout(...layoutGroups),
-      vertex: { module: m, entryPoint: vs, buffers },
+      vertex: { module: m, entryPoint: vs, buffers, constants },
       fragment: { module: m, entryPoint: fs, targets: [target] },
       primitive: { topology: 'triangle-list' },
     })
+  // Add coverage before blurring. At a join the two partial pixels add up to a solid
+  // silhouette, and the unorm target caps overlapping pieces at full coverage.
+  const add: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one' }
+  const silhouette: GPUColorTargetState = { format: 'r8unorm', blend: { color: add, alpha: add } }
   const screen: GPUColorTargetState = { format, blend: over }
   const trayBuffers: GPUVertexBufferLayout[] = [{ arrayStride: TRAY_FLOATS * 4, stepMode: 'instance', attributes: attrs('float32x4', 'float32x4', 'float32x4', 'float32x4') }]
   const mHalve = d.createShaderModule({ code: HALVE })
-  const [bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, halveColor, shapePipes] = await Promise.all([
+  const [bg, tray, trayMask, ref, piece, pieceWorld, rest, restWorld, restShadow, maskR, maskG, shadowMask, blur, shadow, outline, halveColor, shapePipes] = await Promise.all([
     pipe(mBg, 'vsFull', 'fsBg', [], { format }, []),
     pipe(mTray, 'vs', 'fs', trayBuffers, screen, []),
     pipe(mTray, 'vs', 'fsMask', trayBuffers, { format: 'r8unorm', blend: over }, []),
     pipe(mRef, 'vs', 'fs', [{ arrayStride: REF_FLOATS * 4, stepMode: 'instance', attributes: attrs('float32x4', 'float32x4', 'float32x4', 'float32x4') }], screen, [lTex]),
     pipe(mPiece, 'vs', 'fs', pieceBuffers, screen, [lAtlas]),
     pipe(mPiece, 'vsWorld', 'fs', pieceBuffers, screen, [lAtlas]),
+    pipe(mPiece, 'vs', 'fsMask', pieceBuffers, silhouette, [lAtlas], { restShadow: 1 }),
+    pipe(mPiece, 'vsWorld', 'fsMask', pieceBuffers, silhouette, [lAtlas], { restShadow: 1 }),
+    pipe(mPost, 'vsFull', 'fsRestShadow', [], screen, [lTex]),
     pipe(mPiece, 'vs', 'fsMask', pieceBuffers, { format: 'rg8unorm', blend: max, writeMask: GPUColorWrite.RED }, [lAtlas]),
     pipe(mPiece, 'vs', 'fsMask', pieceBuffers, { format: 'rg8unorm', blend: max, writeMask: GPUColorWrite.GREEN }, [lAtlas]),
     pipe(mPiece, 'vs', 'fsMask', pieceBuffers, { format: 'r8unorm', blend: over }, [lAtlas]),
@@ -616,7 +664,7 @@ async function makeCore(): Promise<GpuCore> {
     }),
     createShapePipelines(d),
   ])
-  const pipes: Record<PipeName, GPURenderPipeline> = { bg, tray, trayMask, ref, piece, pieceWorld, maskR, maskG, shadowMask, blur, shadow, outline, halveColor }
+  const pipes: Record<PipeName, GPURenderPipeline> = { bg, tray, trayMask, ref, piece, pieceWorld, rest, restWorld, restShadow, maskR, maskG, shadowMask, blur, shadow, outline, halveColor }
   return { device: d, format, sampler, l0, lAtlas, lTex, lPost, pipes, shapePipes, lost: new Set() }
 }
 
@@ -655,6 +703,7 @@ class Gpu {
   declare stillVer: number
   declare size: [number, number]
   declare xs: ExtraMask[]
+  private resting: { tex: GPUTexture; group: GPUBindGroup }[] = []
   // Shared by every jigsaw, see GpuCore.
   declare lPost: GPUBindGroupLayout
   declare pipes: Record<PipeName, GPURenderPipeline>
@@ -717,7 +766,7 @@ class Gpu {
     // Each piece's corners (see PIECE above), set with setCorners().
     this.corners = device.createBuffer({ size: Math.max(1, cells) * 8 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
 
-    this.uniform = new Float32Array(28)
+    this.uniform = new Float32Array(32)
     this.uniform.set([width, height, cols, rows], 24)
     this.ubuf = device.createBuffer({ size: this.uniform.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     // Blur (two passes), shadow and outline (selection, hover) settings.
@@ -807,6 +856,8 @@ class Gpu {
     if (this.size[0] === W && this.size[1] === H) return
     this.size = [W, H]
     for (const t of [this.mask, this.shA, this.shB]) t?.destroy()
+    for (const x of this.resting) x?.tex.destroy()
+    this.resting = []
     for (const x of this.xs) {
       x.tex.destroy()
       x.buf.destroy()
@@ -855,17 +906,16 @@ class Gpu {
   }
 
   // Draws a frame. f: {
-  //   W, H: the screen in device pixels; cam: [x, y, device pixels per world unit]; sprite: [w, h]
+  //   W, H: the screen in device pixels; dpr: device pixels per CSS pixel; cam: [x, y, device pixels per world unit]; sprite: [w, h]
   //   in world units; bg: colour [r, g, b, a];
   //   trays: { data, count, down }, the first down lying on the table, the rest lifted (prm.z: how
   //   far); refs: { data, count }; still: { data, count, ver }, the pieces lying on the table in
   //   world units (sent again when ver changes); pieces: { data, count }, with ranges [first, count]
-  //   in seg: trayed, trayedUp (in lifted trays) and lift (drawn in that order), shade (the part of lift
-  //   that casts a shadow), sel and hl (outlined); selBox, hlBox: the
+  //   in seg: trayed, trayedUp (in lifted trays) and lift (drawn in that order), sel and hl (outlined); selBox, hlBox: the
   //   outlined pieces' box [x0, y0, x1, y1] in device pixels; selColor, hlColor; outline: [width,
   //   cut]; extra: more outlines, [{ range: [first, count], box, color, over }], over the lifted pieces when over; selUnder: the selection outline goes under the lifted pieces; hlOver: the hover outline (the
   //   carried pieces' then) goes over them; shadow:
-  //   { color, blur, ox, oy } in device pixels, or null }
+  //   { color, lift } with lift from 0 to 1 }
   frame(f: GpuFrame) {
     const d = this.device
     const { W, H } = f
@@ -880,8 +930,9 @@ class Gpu {
     const px = f.pane?.x || 0
     const py = f.pane?.y || 0
     const load: GPULoadOp = f.pane && !f.pane.clear ? 'load' : 'clear'
-    U.set([f.cam[0], f.cam[1], f.cam[2], 0], 16)
+    U.set([f.cam[0], f.cam[1], f.cam[2], f.dpr], 16)
     U.set([px, py, TW, TH], 20)
+    U.set(premul(f.shadow.color, 0.8), 28)
     d.queue.writeBuffer(this.ubuf, 0, U)
 
     const pieces = this.fill('pieces', f.pieces.data, f.pieces.count * PIECE_FLOATS)
@@ -946,17 +997,48 @@ class Gpu {
       return x
     })
 
+    // One silhouette for the table, one for trays and one for lifted trays. Allocate only
+    // the layers in use. Each pane reuses the same textures from their top left corner.
+    const restMask = (layer: number, buffer: GPUBuffer, range: GpuRange) => {
+      if (!range[1]) return
+      const k = REST_K * f.dpr
+      const w = Math.ceil(TW / k)
+      const h = Math.ceil(TH / k)
+      let mask = this.resting[layer]
+      if (!mask || mask.tex.width !== w || mask.tex.height !== h) {
+        mask?.tex.destroy()
+        const tex = d.createTexture({ size: [w, h], format: 'r8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        const group = d.createBindGroup({ layout: this.core.lTex, entries: [{ binding: 0, resource: tex.createView() }] })
+        mask = this.resting[layer] = { tex, group }
+      }
+      const pass = enc.beginRenderPass({ colorAttachments: [{ view: mask.tex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
+      pass.setViewport(0, 0, W / k, H / k, 0, 1)
+      pass.setPipeline(layer === 0 ? this.pipes.restWorld : this.pipes.rest)
+      pass.setBindGroup(0, this.g0)
+      pass.setBindGroup(1, this.gAtlas)
+      pass.setVertexBuffer(0, buffer)
+      draw(pass, range)
+      pass.end()
+      return mask.group
+    }
+    const tableShadow = restMask(0, still, [0, f.still.count])
+    const trayShadow = restMask(1, pieces, seg.trayed)
+    const upShadow = restMask(2, pieces, seg.trayedUp)
+
     // The lifted pieces' silhouettes and lifted trays' shapes at a third of the resolution, blurred one
     // way, then the other.
     const traysUp = f.trays.count - f.trays.down
-    const sh = f.shadow && (seg.shade[1] > 0 || traysUp > 0) ? f.shadow : null
+    const { lift, color } = f.shadow
+    const sh = lift > 0 && (seg.lift[1] > 0 || traysUp > 0)
     if (sh) {
       const [sw, shh] = this.shSize
-      const sigma = sh.blur / 2 / SHADOW_K
+      const sigma = (4 + 26 * lift) * f.dpr / 2 / SHADOW_K
+      const ox = (1 + 7 * lift) * f.dpr
+      const oy = (2 + 16 * lift) * f.dpr
       const reach = Math.min(48, Math.ceil(sigma * 3))
       d.queue.writeBuffer(this.post.blurX, 0, new Float32Array([1, 0, sigma, reach, sw, shh, 0, 0]))
       d.queue.writeBuffer(this.post.blurY, 0, new Float32Array([0, 1, sigma, reach, sw, shh, 0, 0]))
-      d.queue.writeBuffer(this.post.shadow, 0, new Float32Array([...premul(sh.color), sh.ox + px, sh.oy + py, sw * SHADOW_K, shh * SHADOW_K]))
+      d.queue.writeBuffer(this.post.shadow, 0, new Float32Array([...premul(color), ox + px, oy + py, sw * SHADOW_K, shh * SHADOW_K]))
       const target = (tex: GPUTexture): GPURenderPassDescriptor => ({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
       let pass = enc.beginRenderPass(target(this.shA))
       corner(pass, SHADOW_K)
@@ -966,11 +1048,11 @@ class Gpu {
         pass.setVertexBuffer(0, trays)
         pass.draw(6, traysUp, 0, f.trays.down)
       }
-      if (seg.shade[1]) {
+      if (seg.lift[1]) {
         pass.setPipeline(this.pipes.shadowMask)
         pass.setBindGroup(1, this.gAtlas)
         pass.setVertexBuffer(0, pieces)
-        draw(pass, seg.shade)
+        draw(pass, seg.lift)
       }
       pass.end()
       for (const [tex, group] of [
@@ -1008,8 +1090,14 @@ class Gpu {
       pass.setVertexBuffer(0, refs)
       pass.draw(6, f.refs.count)
     }
-    const piecesOf = (range: GpuRange) => {
+    const restShadow = (group: GPUBindGroup) => {
+      pass.setPipeline(this.pipes.restShadow)
+      pass.setBindGroup(1, group)
+      pass.draw(3)
+    }
+    const piecesOf = (range: GpuRange, shadow?: GPUBindGroup) => {
       if (!range[1]) return
+      if (shadow) restShadow(shadow)
       pass.setPipeline(this.pipes.piece)
       pass.setBindGroup(1, this.gAtlas)
       pass.setVertexBuffer(0, pieces)
@@ -1029,10 +1117,11 @@ class Gpu {
       pass.draw(3)
       pass.setScissorRect(px, py, W, H)
     }
-    if (f.still.count) {
-      pass.setPipeline(this.pipes.pieceWorld)
+    if (tableShadow) {
+      restShadow(tableShadow)
       pass.setBindGroup(1, this.gAtlas)
       pass.setVertexBuffer(0, still)
+      pass.setPipeline(this.pipes.pieceWorld)
       pass.draw(6, f.still.count)
     }
     pass.end()
@@ -1046,7 +1135,7 @@ class Gpu {
       pass.setVertexBuffer(0, trays)
       pass.draw(6, f.trays.down)
     }
-    piecesOf(seg.trayed)
+    piecesOf(seg.trayed, trayShadow)
     if (sel && f.selUnder) outline(this.gSel, f.selBox)
     if (hl && !f.hlOver) outline(this.gHl, f.hlBox)
     extras.forEach((e, k) => !e.over && outline(masks[k].group, e.box))
@@ -1060,7 +1149,7 @@ class Gpu {
       pass.setVertexBuffer(0, trays)
       pass.draw(6, traysUp, 0, f.trays.down)
     }
-    piecesOf(seg.trayedUp)
+    piecesOf(seg.trayedUp, upShadow)
     piecesOf(seg.lift)
     if (sel && !f.selUnder) outline(this.gSel, f.selBox)
     if (hl && f.hlOver) outline(this.gHl, f.hlBox)
@@ -1077,6 +1166,8 @@ class Gpu {
     this.ctxTop.unconfigure()
     for (const t of [this.picture, this.shapes, this.mask, this.shA, this.shB]) t?.destroy()
     for (const b of [this.corners, this.ubuf, ...Object.values(this.post), ...Object.values(this.buffers)]) b.destroy()
+    for (const x of this.resting) x?.tex.destroy()
+    this.resting = []
     for (const x of this.xs) {
       x.tex.destroy()
       x.buf.destroy()

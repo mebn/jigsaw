@@ -400,6 +400,8 @@ export const NotesLayer = memo(function NotesLayer({ panes, engine, sock, room, 
       const inner = clip.firstElementChild as HTMLElement
       const { x, y, w, h } = pane
       clip.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`
+      // Keep the note shadow in screen pixels at each pane's zoom.
+      inner.style.setProperty('--pixel', `${1 / cam.z}px`)
       inner.style.transform = `translate(${w / 2 - cam.x * cam.z}px, ${h / 2 - cam.y * cam.z}px) scale(${cam.z})`
     })
     const wheel = (e: WheelEvent) => engine.onWheel(e)

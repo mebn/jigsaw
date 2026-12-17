@@ -1743,11 +1743,13 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   background: color-mix(in srgb, var(--edge, var(--bg)) 16%, var(--bg));
   color: var(--fg);
   font-size: calc(var(--u) * 0.26);
-  /* --up: how far the tray the note is stuck to is lifted while it's moved (0 to 1), which deepens the
-     note's shadow with it (see follow() in Notes.tsx). */
-  --drop: 0 calc(var(--u) * (0.06 + 0.3 * var(--up, 0)))
-    calc(var(--u) * (0.24 + 0.5 * var(--up, 0)))
-    rgba(0, 0, 0, calc(0.18 + 0.12 * var(--up, 0)));
+  /* The CSS blur extends past the canvas blur. Inset its source by half a screen pixel
+     to match the shadow visible past the edges of pieces, trays and images. */
+  --drop: calc(var(--pixel) * (1 + 7 * var(--up, 0)))
+    calc(var(--pixel) * (2 + 16 * var(--up, 0)))
+    calc(var(--pixel) * (4 + 26 * var(--up, 0)))
+    calc(var(--pixel) * -0.5)
+    color-mix(in srgb, var(--shadow) 80%, transparent);
   box-shadow: var(--drop);
   pointer-events: auto;
 }

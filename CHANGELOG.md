@@ -12,6 +12,7 @@
 - Your email address stays private while you play.
 - All pieces appear together when you open a jigsaw.
 - Pictures on the jigsaws page appear faster.
+- Pieces, trays, reference images and notes cast soft shadows.
 
 ## 23 November 2026
 
