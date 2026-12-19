@@ -20,12 +20,12 @@ interface ArtRoom {
 
 const finishedOn = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
-// A jigsaw's picture. The thumbnail is sharp enough for a tile even on a high density screen. A lazy
-// one waits for the gallery to load it as it nears the screen (see Canvas in Gallery.tsx).
+// A jigsaw's picture. The thumbnail is sharp enough for a tile even on a high density screen. The
+// browser loads gallery thumbnails as they approach the viewport.
 export function Art({ r, w, h, lazy = false }: { r: ArtRoom; w: number; h: number; lazy?: boolean }) {
   return (
     <span className="art-pic" style={{ width: w, height: h }}>
-      <img {...(lazy ? { 'data-src': r.thumb } : { src: r.thumb })} alt="" draggable={false} decoding="async" />
+      <img src={r.thumb} loading={lazy ? 'lazy' : 'eager'} alt="" draggable={false} decoding="async" />
     </span>
   )
 }

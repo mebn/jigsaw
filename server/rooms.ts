@@ -358,6 +358,12 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
         online: hub.online(id),
         players: [...known.values()],
       }
+      const me = req.headers['x-passphrase'] && players.asking(req)?.id
+      const since = me && details.seen[me]
+      if (me && since) {
+        const pieces = table.newPieces(id, since, me)
+        if (pieces.length) details.newPieces = pieces
+      }
       return ok(details)
     }
     if (route === 'GET image') {

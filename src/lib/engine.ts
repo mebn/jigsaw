@@ -815,6 +815,7 @@ export class Engine {
   toCheck: Set<number>
   checkTimer: number
   pops: Pop[]
+  recentJoins?: { players: Map<number, string>; until: number }
   colors: EngineColors
   last: number
   done: boolean
@@ -907,7 +908,7 @@ export class Engine {
     this.guard = guard
     this.tooltip = tooltip
     this.sock = null
-    // Pieces just connected, by this player (local) or another: onSnap({ seams, local }). The sound ignores seams.
+    // Pieces just connected, by this player (local) or another: onSnap({ seams, local }).
     this.onSnap = onSnap
     // A right click on a piece, image, tray or note, without dragging: onMenu(sx, sy, kind, id, { rename }).
     // It is selected. rename: R on a tray, to start in its name field.
@@ -4583,7 +4584,7 @@ export class Engine {
   // Adds a tray in a random colour (one no other tray has, while there are some left). With pieces
   // selected, it's made around them, taking them out of any tray they were in. Otherwise it's empty,
   // centred on the world point at or the middle of the view.
-  addTray([x, y] = this.toWorld(this.vw / 2, this.vh / 2)) {
+  addTray([x, y] = this.toWorld(this.vw / 2, this.vh / 2), auto = true) {
     if (this.guard && !this.guard()) return
     const ids = this.sel.size ? this.freeSelection() : []
     // Keep an empty tray manageable even in a zoomed-in pane. Trays
@@ -4606,7 +4607,7 @@ export class Engine {
       name: '',
       color,
       num,
-      auto: true,
+      auto,
       pieces: [],
       author: this.user || '',
     }
@@ -4621,7 +4622,7 @@ export class Engine {
     this.saveTray(tray, false)
     // The pieces say which tray they're in now, after the tray itself.
     if (this.trayChanged.size) this.commit(new Set())
-    // New trays sort themselves, so the pieces it was made from are laid out in a grid at once.
+    // Shift+T keeps the selection exactly as it lies.
     this.autoSort({ into: tray })
   }
 
@@ -5393,7 +5394,8 @@ export class Engine {
     this.liftHeld()
     if (this.stepObjs(dt)) again = true
 
-    if (this.pops.length) over = true
+    if (this.recentJoins && this.recentJoins.until <= now) this.recentJoins = undefined
+    if (this.pops.length || this.recentJoins) over = true
     for (const [key, s] of this.strokes) {
       if (this.inkAlpha(s, now) <= 0) this.strokes.delete(key)
       else over = true
@@ -5779,7 +5781,7 @@ export class Engine {
       pane: this.split ? { x: this.panes[pane].dx, y: this.panes[pane].dy, clear: !pane } : undefined,
       cam: [v.x, v.y, z],
       sprite: this.sprite.world,
-      bg: rgba(this.colors.bg),
+      bg,
       trays: { data: gTrays.data, count: gTrays.count, down: traysDown },
       refs: gRefs,
       still: { data: this.gStill.data, count: this.gStill.count, ver: this.stillVer },
@@ -5886,6 +5888,7 @@ export class Engine {
       ctx.strokeRect(tb[0], tb[1], tb[2] - tb[0], tb[3] - tb[1])
       ctx.setLineDash([])
     }
+    if (this.recentJoins) this.paintConnections()
     this.drawPops()
     this.drawCursors(mine)
     const m = mine && this.marquee
@@ -5904,6 +5907,36 @@ export class Engine {
       ctx.strokeStyle = this.colors.sel
       ctx.strokeRect(x + 0.5, y + 0.5, w, h)
     }
+  }
+
+  showConnections(players: Map<number, string>) {
+    if (!players.size) return
+    this.recentJoins = { players, until: performance.now() + 3500 }
+    this.invalidateOverlay()
+  }
+
+  paintConnections() {
+    const { ctx, dpr, cam } = this
+    const { players, until } = this.recentJoins!
+    this.dirty = true
+    ctx.save()
+    ctx.globalAlpha = Math.min(1, Math.max(0, (until - performance.now()) / 650))
+    ctx.lineWidth = 2.5 / cam.z
+    for (const [i, player] of players) {
+      if (this.fr.lifted[i]) continue
+      this.poseInto(i)
+      const [x, y] = this.toScreen(this.qx, this.qy)
+      const r = this.radius * cam.z
+      if (x < -r || y < -r || x > this.vw + r || y > this.vh + r) continue
+      ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, (this.ox + x) * dpr, (this.oy + y) * dpr)
+      ctx.rotate(this.qa)
+      const path = (this.paths[i] ??= outlinePath(this.geo.pieces[i].outline))
+      ctx.strokeStyle = cursorColor(player)
+      ctx.fillStyle = ctx.strokeStyle + '50'
+      ctx.fill(path)
+      ctx.stroke(path)
+    }
+    ctx.restore()
   }
 
   // A ring and a few sparks growing out of each new seam, fading as they go. White with a soft

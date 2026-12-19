@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useAvatar } from '../lib/avatars.ts'
-import type { CSSProperties, RefObject } from 'react'
+import type { CSSProperties } from 'react'
 import { cursorColor } from '../lib/colors.ts'
 import { formatTime, plural, timeAgo } from '../lib/format.ts'
 import { useLinger } from '../lib/linger.ts'
@@ -161,22 +161,13 @@ interface PlayersProps {
   nameOf: NameOf
   online: Set<string>
   seen?: Record<string, number>
-  openRef?: RefObject<(() => void) | null>
   onAccount?: () => void
 }
 
 // Kept as it is while the room draws again for something else.
-export default memo(function Players({ stats, times, live, me, owner, nameOf, online, seen = NONE, openRef, onAccount }: PlayersProps) {
+export default memo(function Players({ stats, times, live, me, owner, nameOf, online, seen = NONE, onAccount }: PlayersProps) {
   const [open, setOpen] = useState(false)
   const [menuShown, menuClosing] = useLinger(open)
-  // P opens and closes the list (see Room).
-  useEffect(() => {
-    if (!openRef) return
-    openRef.current = () => setOpen((o) => !o)
-    return () => {
-      openRef.current = null
-    }
-  }, [openRef])
   const [hover, setHover] = useState<string | null>(null)
   const [profile, setProfile] = useState<RankedPlayer | null>(null)
   const [profileShown, profileClosing] = useLinger(profile)
@@ -267,9 +258,7 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
         onClick={() => setOpen((o) => !o)}
         aria-label="All players"
         aria-expanded={open}
-        aria-keyshortcuts="P"
         data-tip={`All players (${list.length})`}
-        data-key="P"
       >
         <Users />
       </button>

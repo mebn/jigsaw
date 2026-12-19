@@ -516,19 +516,13 @@ button {
   position: fixed;
   inset: 0;
   z-index: 50;
-  overflow: hidden;
-}
-/* Only the wall fades over a departing table. The pictures are visible as soon as they load. */
-.gallery::before {
-  content: "";
-  position: absolute;
-  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-top: calc(132px + var(--notch));
+  padding-bottom: calc(64px + env(safe-area-inset-bottom));
   background: var(--wall);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .room.leaving + .gallery::before {
-    animation: fade 0.55s ease;
-  }
+  outline: none;
 }
 /* A jigsaw was clicked: the jigsaws go, and once its table is ready the page fades over it. The
    bar in the top left stays until then, so it fades straight into the jigsaw's own in its place. */
@@ -552,15 +546,12 @@ button {
   animation: fade-out 0.45s ease forwards;
 }
 
-/* The bar along the top and the tabs under it float over the canvas. The bar is at most as wide
-   as the jigsaws' columns can spread (MAX_WIDTH in Rooms.tsx), in the middle. */
+/* Let the pictures pass under the floating controls as the gallery scrolls. */
 .gallery-head {
-  position: absolute;
+  position: sticky;
   top: calc(16px + var(--notch));
-  left: 0;
-  right: 0;
   width: min(1600px, 100% - 32px);
-  margin: 0 auto;
+  margin: calc(16px + var(--notch)) auto 0;
   z-index: 3;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -568,6 +559,13 @@ button {
   gap: 12px;
   pointer-events: none;
   transition: opacity 0.2s;
+}
+.gallery-head::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: calc(-16px - var(--notch)) calc(50% - 50vw) -76px;
+  background: linear-gradient(var(--wall), color-mix(in srgb, var(--wall) 85%, transparent) 38%, transparent);
 }
 .gallery-head > * {
   pointer-events: auto;
@@ -586,10 +584,9 @@ button {
 }
 /* Which jigsaws show, and the order button beside them, under the title. */
 .gallery-tabs {
-  position: absolute;
+  position: sticky;
   top: calc(72px + var(--notch));
-  left: 0;
-  right: 0;
+  margin: 12px auto clamp(26px, 3.2vw, 52px);
   z-index: 3;
   display: flex;
   justify-content: center;
@@ -660,32 +657,28 @@ button {
   }
 }
 
-/* The canvas the jigsaws lie on (see Canvas in Gallery.tsx): scrolled, moved with the arrow keys or
-   dragged with a finger, up and down. */
+/* Native scrolling with a little depth as the pointer crosses the gallery. */
 .canvas {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  overflow: hidden;
-  touch-action: none;
+  position: relative;
+  width: min(1600px, 100% - clamp(36px, 8vw, 112px));
+  margin-inline: auto;
   -webkit-user-select: none;
   user-select: none;
 }
-.canvas.dragging .tile {
-  pointer-events: none;
-}
-/* Everything on it, moved as one as it scrolls (see Canvas in Gallery.tsx). Each cell in it has a
-   3D transform of its own, so it moves as a layer when it drifts. */
-.canvas-world {
+.cell,
+.gallery-end {
   position: absolute;
-  top: 0;
-  left: 0;
-  will-change: transform;
 }
-.cell {
-  position: absolute;
-  top: 0;
-  left: 0;
+.gallery-end {
+  bottom: 0;
+  width: 100%;
+  height: 1px;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .gallery-piece {
+    translate: calc(var(--drift-x, 0px) * var(--depth)) calc(var(--drift-y, 0px) * var(--depth));
+    transition: translate 0.32s ease-out;
+  }
 }
 /* A section's heading on the canvas: in progress, or finished. */
 .canvas-heading {
@@ -939,30 +932,24 @@ button {
   font-size: 15px;
 }
 
-/* A jigsaw going away under the jigsaws page: its controls go at once, except the bar in the top
-   left, which the page's own bar fades in over in the same place, and the table zooms out (see
-   Engine.zoomAway) and fades. */
+/* Keep the whole table above the gallery as it fades. The gallery can lay
+   out, restore its scroll position and load previews underneath in one pass. */
 .room.leaving {
+  z-index: 51;
   pointer-events: none;
-  animation: room-away 0.8s ease-in forwards;
+  animation: fade-out 0.5s ease-in-out forwards;
 }
-.room.leaving .float:not(.tl),
+.room.leaving .float,
 .room.leaving .tr,
 .room.leaving .notes-clip {
   opacity: 0;
   transition: opacity 0.15s;
 }
-@keyframes room-away {
-  to {
-    opacity: 0.4;
-  }
-}
 
 @media (prefers-reduced-motion: reduce) {
-  .gallery,
+  .gallery.closing,
   .room.leaving {
     animation-duration: 0.01s;
-    animation-delay: 0s;
   }
 }
 
@@ -1648,6 +1635,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 
 /* The dev menu (npm run dev only), floating under the top middle toolbar. */
 .float.dev-menu {
+  width: max-content;
+  max-width: calc(100% - 24px);
+  flex-wrap: wrap;
+  justify-content: center;
+  border-radius: 22px;
   top: 68px;
   left: 50%;
   align-items: center;
@@ -1674,7 +1666,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   white-space: nowrap;
   transition: background 0.15s;
 }
-.dev-btn:hover {
+.dev-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.dev-btn:hover:not(:disabled) {
   background: var(--hover);
 }
 .play-tools .icon-btn {
@@ -2977,6 +2973,76 @@ button.link:hover {
   color: #fff;
 }
 
+/* Keep the return prompt available even when idle controls fade out. */
+.room.idle .float.has-recap {
+  opacity: 1;
+  pointer-events: auto;
+}
+.float.has-recap,
+.away-map .float.map-tools {
+  background-color: var(--glass-thick);
+}
+.away-prompt {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.away-open {
+  width: auto;
+  padding: 0 8px 0 16px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+.away-dismiss svg {
+  padding: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ring);
+}
+.away-prompt .icon-btn:focus-visible {
+  outline-offset: -3px;
+}
+/* Slide the tint behind both controls, leaving the label and close icon fixed. */
+.away-time {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  animation: away-countdown 12s linear forwards;
+}
+.away-prompt:is(:hover, :focus-within) .away-time,
+.away-time[data-paused="true"] {
+  animation-play-state: paused;
+}
+@keyframes away-countdown {
+  to { transform: translateX(-100%); }
+}
+.modal-bg.map-bg.away-map {
+  --scrim: rgba(8, 10, 16, 0.53);
+  --scrim-fx: blur(7px) saturate(0.65);
+}
+.away-map .map-picture {
+  box-shadow: none;
+  animation: none;
+}
+.away-sections {
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.28));
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.away-count {
+  padding: 0 10px 0 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 /* ---- podium (finished jigsaws) ---- */
 
 /* A finished jigsaw's podium and share buttons, in a bar at the bottom middle. */

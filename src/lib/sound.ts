@@ -8,6 +8,7 @@ let on = store.get('sound') !== '0'
 export const soundOn = () => on
 export const setSound = (v: boolean) => {
   on = v
+  if (!v) for (const voice of ringing) voice.stop()
   store.set('sound', v ? null : '0')
 }
 
@@ -72,8 +73,46 @@ function makeClack(rate: number) {
   return buf
 }
 
+// A short progression of open voicings. Leave space for the wooden attack, then
+// roll the notes in gently. A pause starts the next phrase on the home chord.
+const chords = [[60, 67, 76], [57, 64, 72], [53, 60, 69], [55, 62, 74]]
+const tones = new Map<number, AudioBuffer>()
+const ringing = new Set<AudioBufferSourceNode>()
+let last = -Infinity
+let step = 0
+
+function chime(a: AudioContext, local: boolean, chord: number) {
+  let buf = tones.get(chord)
+  if (!buf) {
+    const rate = a.sampleRate
+    buf = a.createBuffer(1, Math.round(rate * 0.95), rate)
+    const out = buf.getChannelData(0)
+    chords[chord].forEach((note, j) => {
+      const w = 2 * Math.PI * 440 * 2 ** ((note - 69) / 12)
+      for (let i = 0; i < out.length; i++) {
+        const t = i / rate - j * 0.035
+        if (t <= 0) continue
+        const env = Math.min(1, t / 0.016) * Math.exp(-7 * t) * Math.min(1, (out.length - i) / (rate * 0.08))
+        out[i] += env * (Math.sin(w * t) + 0.17 * Math.sin(2 * w * t))
+      }
+    })
+    tones.set(chord, buf)
+  }
+  const voice = a.createBufferSource()
+  voice.buffer = buf
+  const gain = a.createGain()
+  gain.gain.value = local ? 0.065 : 0.024
+  voice.connect(gain).connect(a.destination)
+  ringing.add(voice)
+  voice.onended = () => {
+    ringing.delete(voice)
+    gain.disconnect()
+  }
+  voice.start(a.currentTime + 0.018)
+}
+
 // Other players' joins are quieter than your own, and every join is a touch higher or lower.
-export function playSnap({ local = true } = {}) {
+export function playSnap({ local = true, preview = -1 } = {}) {
   if (!on) return
   const a = audio()
   if (!a) return
@@ -87,4 +126,16 @@ export function playSnap({ local = true } = {}) {
   src.onended = () => gain.disconnect()
   // No start time: it plays as soon as it reaches the audio, however late that is, and all of it.
   src.start()
+  if (preview >= 0) return chime(a, local, preview)
+  const now = a.currentTime
+  if (now - last < 0.1) return
+  step = now - last > 4 ? 0 : (step + 1) % chords.length
+  last = now
+  chime(a, local, step)
+}
+
+// Audition the progression without advancing the live table's sound combo.
+export function previewChords() {
+  const timers = chords.map((_, preview) => setTimeout(() => playSnap({ preview }), 460 * preview))
+  return () => timers.forEach(clearTimeout)
 }

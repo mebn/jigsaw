@@ -70,8 +70,18 @@ function useTheme() {
   return [theme, toggle] as const
 }
 
+// These switches default to on. Only an explicit opt-out needs storing.
+function usePreference(key: 'autoHide' | 'awayRecap') {
+  const [enabled, setEnabled] = useState(() => store.get(key) !== '0')
+  const toggle = () => {
+    store.set(key, enabled ? '0' : null)
+    setEnabled(!enabled)
+  }
+  return [enabled, toggle] as const
+}
+
 // How long a jigsaw stays on the screen, zooming out, as the jigsaws page comes over it (ms).
-const LEAVE_MS = 900
+const LEAVE_MS = 550
 // The longest the jigsaws page waits over a jigsaw that is opening, for it to be ready (ms).
 const ARRIVE_MAX_MS = 10000
 
@@ -79,7 +89,7 @@ export default function App() {
   const path = usePath()
   const roomId = roomOf(path)
   const onGallery = isGallery(path)
-  // Going from a jigsaw to the jigsaws page, the jigsaw stays a moment, zooming out, under it
+  // Going from a jigsaw to the jigsaws page, the jigsaw stays a moment, zooming out over it
   // (leaving). Going from the page to a jigsaw, the page stays over it until it is ready to zoom
   // in (arriving). Worked out as the path changes, so the jigsaw isn't unmounted in between.
   const [leaving, setLeaving] = useState<string | null>(null)
@@ -126,6 +136,8 @@ export default function App() {
     if (notch) root.dataset.notch = ''
     else delete root.dataset.notch
   }, [notch])
+  const [autoHide, toggleAutoHide] = usePreference('autoHide')
+  const [awayRecap, toggleAwayRecap] = usePreference('awayRecap')
   const [sound, setSoundState] = useState(soundOn)
   const toggleSound = useCallback(() => {
     setSound(!soundOn())
@@ -243,6 +255,10 @@ export default function App() {
   const ctx: AppContext = {
     theme,
     toggleTheme,
+    autoHide,
+    toggleAutoHide,
+    awayRecap,
+    toggleAwayRecap,
     sound,
     toggleSound,
     devMenu,

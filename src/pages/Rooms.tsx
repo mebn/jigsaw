@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { api } from "../lib/api.ts";
 import type { RoomSort, RoomSummary } from "../../shared/protocol.ts";
@@ -67,6 +67,15 @@ interface GalleryProps {
 
 export default function Gallery({ here, closing, newOpen, cache }: GalleryProps) {
   const { player, playerId, openLogin } = useApp();
+  // Transfer keyboard scrolling from the departing room to the gallery.
+  const gallery = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!here || newOpen) return;
+    const active = document.activeElement;
+    if (active === document.body || active?.closest(".room.leaving")) {
+      gallery.current?.focus({ preventScroll: true });
+    }
+  }, [here, newOpen]);
   // WebGPU starts now, so a jigsaw opened from here shows sooner. Its code is loaded with the
   // jigsaw page's, not with this page's.
   useEffect(() => {
@@ -185,7 +194,11 @@ export default function Gallery({ here, closing, newOpen, cache }: GalleryProps)
 
   return (
     <div
+      ref={gallery}
       inert={!here}
+      tabIndex={0}
+      role="region"
+      aria-label="Jigsaw gallery"
       className={`gallery${!here ? " going" : ""}${closing ? " closing" : ""}`}
     >
       <header className="gallery-head">

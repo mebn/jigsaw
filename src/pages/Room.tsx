@@ -21,7 +21,8 @@ import type { NameOf, Stats } from '../components/Players.tsx'
 import Podium from '../components/Podium.tsx'
 import Reactions from '../components/Reactions.tsx'
 import Celebration from '../components/Celebration.tsx'
-import DevMenu from '../components/DevMenu.tsx'
+import AwayButton from '../components/AwayButton.tsx'
+import DevMenu, { previewRecap } from '../components/DevMenu.tsx'
 import { useLinger } from '../lib/linger.ts'
 import { learnAvatars } from '../lib/avatars.ts'
 import { NoteButton, NotesLayer } from '../components/Notes.tsx'
@@ -35,11 +36,13 @@ import SplitLines from '../components/SplitLines.tsx'
 import type { SplitCut } from '../components/SplitLines.tsx'
 import PictureMap from '../components/PictureMap.tsx'
 import Search from '../components/Search.tsx'
+import { calmMotion } from '../lib/motion.ts'
 import { playSnap } from '../lib/sound.ts'
 import { canFullscreen, toggleFullscreen } from '../lib/fullscreen.ts'
 
 // Windows that are opened now and then, loaded when first opened.
 const BasicsDialog = lazy(() => import('../components/Help.tsx').then((m) => ({ default: m.BasicsDialog })))
+const AwaySections = lazy(() => import('../components/AwaySections.tsx'))
 const loadShare = () => import('../components/ShareDialog.tsx')
 const ShareDialog = lazy(loadShare)
 
@@ -54,9 +57,11 @@ const IDLE_MS = 3000
 // True once nothing has happened for IDLE_MS. Stays false while the pointer is over the controls,
 // a menu or dialog is open, or the last input was touch (a tap on a hidden button would reach the
 // table instead).
-function useIdle() {
+function useIdle(enabled: boolean) {
   const [idle, setIdle] = useState(false)
   useEffect(() => {
+    if (!enabled) return
+    setIdle(false)
     let timer = 0
     let over = false
     let touch = false
@@ -76,8 +81,8 @@ function useIdle() {
       clearTimeout(timer)
       for (const ev of events) window.removeEventListener(ev, wake, { capture: true })
     }
-  }, [])
-  return idle
+  }, [enabled])
+  return enabled && idle
 }
 
 function readColors() {
@@ -109,7 +114,7 @@ interface Session {
   room: RoomDetails
 }
 
-// leaving: the jigsaws page is coming over it, so it zooms out. arriving: it was opened from the
+// leaving: the table zooms out and fades into the gallery. arriving: it was opened from the
 // jigsaws page, which waits over it until it is ready (onArrived), and then it zooms in.
 interface RoomProps {
   id: string
@@ -119,7 +124,7 @@ interface RoomProps {
 }
 
 export default function Room({ id, leaving = false, arriving = false, onArrived }: RoomProps) {
-  const { name, player, playerId, theme, ensureName, devMenu } = useApp()
+  const { name, player, playerId, theme, autoHide, awayRecap, ensureName, devMenu } = useApp()
   const passphrase = useRef(player?.passphrase ?? null)
   passphrase.current = player?.passphrase ?? null
   // Player names by id. Names aren't unique, so everything is stored by player id and looked up here.
@@ -142,7 +147,6 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     if (done) loadShare().catch(() => {})
   }, [done])
   const createNote = useRef<CreateNote | null>(null)
-  const openPlayers = useRef<(() => void) | null>(null)
   // Escape with nothing open over the table is for the table first, then for the settings.
   useEscapeFallback(engine && !leaving && !arriving ? () => engine.escape() : null, 1)
   const [stats, setStats] = useState<Stats>(() => new Map())
@@ -167,7 +171,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     help.mark()
     setBasics(true)
   }, [id, arriving, leaving, engine])
-  const idle = useIdle()
+  const idle = useIdle(autoHide)
   const [error, setError] = useState(false)
   // Why the table can't be drawn here (WebGPU didn't start), shown instead of it.
   const [gpuError, setGpuError] = useState<string | null>(null)
@@ -211,6 +215,24 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   const closeShare = useCallback(() => setSharing(false), [])
   const [shareShown, shareClosing] = useLinger(sharing)
   const [podiumShown, podiumClosing] = useLinger(podium)
+  const [recap, setRecap] = useState<RoomDetails | null>(null)
+  const [preview, setPreview] = useState<RoomDetails | null>(null)
+  const [previewKey, setPreviewKey] = useState(0)
+  const [reviewing, setReviewing] = useState(false)
+  const review = awayRecap ? preview ?? recap : null
+  // Turning the switch back on should only affect future visits.
+  useEffect(() => {
+    if (awayRecap) return
+    setRecap(null)
+    setPreview(null)
+    setReviewing(false)
+  }, [awayRecap, recap])
+  const prompt = !!review && !reviewing && !arriving && !leaving && !basicsShown
+  const dismiss = () => {
+    setReviewing(false)
+    if (preview) setPreview(null)
+    else setRecap(null)
+  }
   const [party, setParty] = useState(false)
   // Bumped to play the celebration again from the start, see the dev menu.
   const [partyKey, setPartyKey] = useState(0)
@@ -254,7 +276,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
       if (!ready) return loaded(room)
       sync(room)
       setSession((s) => s && { ...s, room })
-    })
+    }, awayRecap)
     sock.on('deleted', () => {
       lastRoom.forget(id)
       navigate(paths.rooms, true)
@@ -336,6 +358,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         if (!room.preview && !room.private && mine)
           setTimeout(() => !dead && passphrase.current && api.preview(id, passphrase.current, renderPreview(image)).catch(() => {}), 1000)
         setSession({ engine: e, sock, room: latest ?? room })
+        if (room.newPieces?.length) setRecap(room)
         // Pieces left out of line in their group (see Engine.repair) are put right, now that it can say so.
         e.checkGroups()
         for (const ref of takeLocalRefs(id)) {
@@ -405,10 +428,10 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     if (error && !leaving) navigate(paths.rooms, true)
   }, [error, leaving])
 
-  // Off to the jigsaws page: the table zooms out under it.
+  // Off to the jigsaws page: the table zooms out as it fades.
   useEffect(() => {
     if (!engine || !leaving) return
-    engine.zoomAway()
+    if (!calmMotion()) engine.zoomAway(0.55, 500)
   }, [engine, leaving])
   // Opened from the jigsaws page: once the table is ready it says so, and as the page then fades
   // (arriving goes false) the table zooms in to all of it, centred.
@@ -450,14 +473,13 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
       else if (k === 'x') setSplit((v) => !v)
       else if (k === 'e') setDrawMode((v) => !v)
       else if (k === 'n') createNote.current?.(over?.[0] ?? null, over?.[1] ?? null)
-      else if (k === 't') engine.addTray(there)
+      else if (k === 't') engine.addTray(there, !e.shiftKey)
       else if (k === 'i') engine.addRef(there)
       else if (k === 'q') setMap(true)
       else if (k === '+' || k === '=') engine.zoomBy(1.4)
       else if (k === '-' || k === '_') engine.zoomBy(1 / 1.4)
       else if (k === 'c') engine.fit()
       else if (k === 'f' && canFullscreen()) toggleFullscreen()
-      else if (k === 'p') openPlayers.current?.()
       else return
       e.preventDefault()
     }
@@ -574,7 +596,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
       )}
       {engine && (
         <div className="tr" onContextMenu={noMenu}>
-          <Players stats={stats} times={times} live={liveTimes} me={playerId} owner={session?.room.owner} nameOf={nameOf} online={online} seen={seen} openRef={openPlayers} onAccount={openAccount} />
+          <Players stats={stats} times={times} live={liveTimes} me={playerId} owner={session?.room.owner} nameOf={nameOf} online={online} seen={seen} onAccount={openAccount} />
         </div>
       )}
       {menu && engine && <ContextMenu key={`${menu.kind}:${menu.id}:${menu.x}:${menu.y}`} engine={engine} at={menu} onClose={closeMenu} />}
@@ -586,6 +608,11 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
       {party && <Celebration key={partyKey} onDone={endParty} />}
       {import.meta.env.DEV && devMenu && engine && (
         <DevMenu
+          onRecap={() => {
+            if (!session) return
+            setPreview(previewRecap(session.room))
+            setPreviewKey((k) => k + 1)
+          }}
           onConnect={() => engine.devConnect()}
           onRestart={() => {
             engine.devRestart()
@@ -604,14 +631,29 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
           }}
         />
       )}
-      {engine && done && (
-        <div className="float bc" onContextMenu={noMenu}>
-          <button className="icon-btn" onClick={() => setPodium(true)} aria-label="Podium" data-tip="Top players">
-            <PodiumIcon />
-          </button>
-          <button className="icon-btn" onClick={() => setSharing(true)} aria-label="Share" data-tip="Share a picture or a timelapse">
-            <Share />
-          </button>
+      {engine && review && reviewing && (
+        <Suspense fallback={null}>
+          <AwaySections room={review} engine={engine} preview={!!preview} onClose={dismiss} />
+        </Suspense>
+      )}
+      {engine && (done || prompt) && (
+        <div className={`float bc${prompt ? ' has-recap' : ''}`} onContextMenu={noMenu}>
+          {prompt && (
+            <>
+              <AwayButton key={preview ? previewKey : 'return'} open={() => setReviewing(true)} dismiss={dismiss} />
+              {done && <span className="bar-sep" />}
+            </>
+          )}
+          {done && (
+            <>
+              <button className="icon-btn" onClick={() => setPodium(true)} aria-label="Podium" data-tip="Top players">
+                <PodiumIcon />
+              </button>
+              <button className="icon-btn" onClick={() => setSharing(true)} aria-label="Share" data-tip="Share a picture or a timelapse">
+                <Share />
+              </button>
+            </>
+          )}
         </div>
       )}
       {podiumShown && ranked && (

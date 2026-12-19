@@ -1,5 +1,14 @@
 # Changelog
 
+## 19 December 2026
+
+- **While you were away** shows new connections and can be disabled in Settings.
+- Turn off **Auto-hide controls** in Appearance to keep the controls visible.
+- Removed the `P` shortcut for the player list.
+- Connections play musical chords as you build.
+- `Shift+T` makes a tray with auto sort off.
+- The gallery has larger pictures, native scrolling and a smoother fade from the table.
+
 ## 17 December 2026
 
 - Large jigsaws open faster, pieces move more smoothly, and timelapses load faster.

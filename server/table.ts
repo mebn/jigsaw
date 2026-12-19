@@ -1,5 +1,6 @@
 // What lies on a room's table (pieces, notes and their reactions and replies, reference images and
 // trays), how pages change it over the room socket, and the timelapse of the biggest group.
+import { neighbours } from '../shared/grid.ts'
 import { sampleSnapshots } from '../shared/frames.ts'
 import { LIMITS, isNoteReaction } from '../shared/protocol.ts'
 import type { NoteReaction, NoteReply, NoteRow, PieceMove, PieceRow, RefRow, ScoreRow, ServerMessage, TrayRow } from '../shared/protocol.ts'
@@ -75,6 +76,15 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
         tray = CASE WHEN ?6 THEN ?7 ELSE tray END,
         tray_at = CASE WHEN ?6 AND tray IS NOT ?7 THEN ?8 ELSE tray_at END
       WHERE room_id = ?9 AND idx = ?10 RETURNING by, tray_at`),
+    // Fetch just the affected cells using the (room_id, idx) primary key.
+    previous: prepare<{ i: number; g: number }>(`
+      SELECT idx AS i, g FROM pieces WHERE room_id = ? AND idx IN (SELECT value FROM json_each(?))`),
+    grid: prepare<{ cols: number; rows: number }>('SELECT cols, rows FROM rooms WHERE id = ?'),
+    groupAt: prepare<{ g: number }>('SELECT g FROM pieces WHERE room_id = ? AND idx = ?'),
+    connect: prepare('INSERT OR REPLACE INTO piece_connections (room_id, a, b, t, player) VALUES (?, ?, ?, ?, ?)'),
+    separate: prepare('DELETE FROM piece_connections WHERE room_id = ? AND a = ? AND b = ?'),
+    connections: prepare<{ a: number; b: number; player: string }>(`
+      SELECT a, b, player FROM piece_connections WHERE room_id = ? AND t > ? AND player != ? ORDER BY t`),
     // For counting the connections a move makes, see saveMoves().
     groupCount: prepare<{ n: number }>('SELECT group_count AS n FROM rooms WHERE id = ?'),
     undoScore: prepare<{ n: number }>('UPDATE scores SET n = MAX(0, n + ?) WHERE room_id = ? AND player_id = ? RETURNING n'),
@@ -178,6 +188,28 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
     snapped.set(roomId, big.size)
   }
 
+  // Check only changed groups and their edges. Renaming a group preserves
+  // its internal seams, while undoing a join removes it from future recaps.
+  function recordSeams(roomId: string, changes: Map<number, number>, moved: Map<number, PieceMove>, now: number, player: string) {
+    const grid = q.grid.get(roomId)
+    if (!grid) return
+    for (const [i, old] of changes) {
+      const current = moved.get(i)!.g
+      for (const j of neighbours(i, grid.cols, grid.rows)) {
+        if (j < i && changes.has(j)) continue
+        const adjacent = moved.get(j)?.g ?? q.groupAt.get(roomId, j)?.g
+        if (adjacent === undefined) continue
+        const was = old === (changes.get(j) ?? adjacent)
+        const joined = current === adjacent
+        if (was === joined) continue
+        const a = Math.min(i, j)
+        const b = Math.max(i, j)
+        if (!joined) q.separate.run(roomId, a, b)
+        else if (player) q.connect.run(roomId, a, b, now, player)
+      }
+    }
+  }
+
   // Saves pieces where a page put them, and returns them as everyone is told: with when each went
   // into its tray (ta), so a tray sorts in the same order for all. me: the player moving them. A
   // page says who connected each piece (by), but is only taken at its word for its own player:
@@ -195,6 +227,8 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
       // Migration 033 tracks the group count as each piece moves. Compare the
       // endpoints of the transaction, ignoring any intermediate groups.
       const before = score ? q.groupCount.get(roomId)?.n : undefined
+      const ids = list.map((item) => loose(item).i).filter(Number.isInteger)
+      const previous = q.previous.all(roomId, JSON.stringify(ids))
       const seen = new Set<number>()
       for (const raw of list) {
         const b = loose(raw)
@@ -221,8 +255,15 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
       if (!out.length) return
       const after = before === undefined ? undefined : q.groupCount.get(roomId)?.n
       snapshot(roomId, now, groups, after)
+      const made = before === undefined || after === undefined ? 0 : before - after
+      const moved = new Map(out.map((p) => [p.i, p]))
+      const changes = new Map<number, number>()
+      for (const { i, g } of previous) {
+        const p = moved.get(i)
+        if (p && p.g !== g) changes.set(i, g)
+      }
+      if (changes.size) recordSeams(roomId, changes, moved, now, made > 0 ? me : '')
       if (before === undefined || after === undefined || !me) return
-      const made = before - after
       if (made > 0) total = q.addScore.get(roomId, me, made)?.n
       else if (undo && made < 0) total = q.undoScore.get(made, roomId, me)?.n
     })
@@ -384,6 +425,14 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
         trays: q.trays.all(roomId, null).map((t) => trayOut(t, roomId, inTrays)),
         scores: q.scores.all(roomId),
       }
+    },
+    newPieces: (roomId: string, since: number, me: string) => {
+      const pieces = new Map<number, string>()
+      for (const { a, b, player } of q.connections.all(roomId, since, me)) {
+        pieces.set(a, player)
+        pieces.set(b, player)
+      }
+      return [...pieces]
     },
     // The timelapse: the biggest group each time it grew, its cells a base64 bitset.
     snapshots: (roomId: string, gif = false) => {

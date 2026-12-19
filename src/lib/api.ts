@@ -96,7 +96,7 @@ export const api = {
     return request<RoomPage>(`/api/rooms/list?${params}`, { as: passphrase })
   },
   stats: (id: string) => request<PlayerStats>(`/api/players/${encodeURIComponent(id)}/stats`),
-  room: (id: string) => request<RoomDetails>(`/api/rooms/${id}`),
+  room: (id: string, as?: string | null) => request<RoomDetails>(`/api/rooms/${id}`, { as }),
   player: (id: string, passphrase?: string | null) => request<PlayerProfile>(`/api/players/${encodeURIComponent(id)}`, { as: passphrase }),
   join: (id: string, passphrase: string) => post<{ ok: true }>(`/api/rooms/${id}/join`, { passphrase }),
   imageUrl: (id: string) => `/api/rooms/${id}/image`,
@@ -146,7 +146,7 @@ const transient = (msg: ClientMessage) =>
 
 // Subscribe before fetching the table. Changes arriving while the HTTP response, picture
 // or renderer is loading are replayed after all listeners have mounted.
-export function openRoomSocket(id: string, passphrase: () => string | null, onRoom: (room: RoomDetails) => void): RoomSocket {
+export function openRoomSocket(id: string, passphrase: () => string | null, onRoom: (room: RoomDetails) => void, includeRecap: boolean): RoomSocket {
   let ws: WebSocket | null = null
   let dead = false
   let retry = 0
@@ -184,7 +184,9 @@ export function openRoomSocket(id: string, passphrase: () => string | null, onRo
     // A retry gets a new snapshot including everything before this request.
     // Drop the older backlog so it cannot overwrite newer local changes.
     incoming.length = 0
-    const room = await api.room(id).catch(() => null)
+    // Only the opening snapshot needs a personalised recap. Reconnecting
+    // to the same table doesn't count as a new visit.
+    const room = await api.room(id, includeRecap ? passphrase() : null).catch(() => null)
     if (dead || n !== generation) return
     if (!room) {
       // A deleted room is reported by the socket. Retry temporary HTTP failures.
@@ -194,6 +196,7 @@ export function openRoomSocket(id: string, passphrase: () => string | null, onRo
     // A local edit made while fetching isn't echoed to us. Don't roll it back.
     if (before !== writes) return void refresh()
     waiting = room
+    includeRecap = false
     onRoom(room)
   }
   const open = () => {

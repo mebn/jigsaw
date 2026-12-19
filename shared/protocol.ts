@@ -281,6 +281,8 @@ export interface RoomDetails {
   trays: TrayRow[]
   times: TimeRow[]
   scores: ScoreRow[]
+  // Newly joined cells since this player left, paired with the player who joined them.
+  newPieces?: [number, string][]
   seen: Record<string, number>
   online: string[]
   players: PlayerRef[]

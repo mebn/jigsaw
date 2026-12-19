@@ -653,16 +653,7 @@ export function rot(x: number, y: number, k: number): Point {
 export const gridOffset = (cols: number, w: number, h: number, a: number, i: number, k: number) =>
   rot(((i % cols) - (a % cols)) * w, (((i / cols) | 0) - ((a / cols) | 0)) * h, k)
 
-// The cells next to cell i in a grid of cols by rows: left, right, above and below, those there are.
-export function neighbours(i: number, cols: number, rows: number) {
-  const c = i % cols
-  const out: number[] = []
-  if (c > 0) out.push(i - 1)
-  if (c < cols - 1) out.push(i + 1)
-  if (i >= cols) out.push(i - cols)
-  if (i < (rows - 1) * cols) out.push(i + cols)
-  return out
-}
+export { neighbours } from '../../shared/grid.ts'
 
 // Lays the pieces out in shuffled order in the same tight grid as sorting a selection (G) does,
 // each with a random quarter-turn rotation. A long piece gets a box as long as it is. A new seed

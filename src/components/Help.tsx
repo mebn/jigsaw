@@ -89,11 +89,11 @@ const SECTIONS = [
     title: 'Tools',
     rows: [
       [<Key key="t">T</Key>, 'New tray'],
+      [<Combo key="mt" keys={['Shift', 'T']} />, 'New tray without auto sort'],
       [<Key key="i">I</Key>, 'New image'],
       [<Key key="q">Q</Key>, 'Picture as a map'],
       [<Key key="n">N</Key>, 'New note'],
       [<Key key="r">R</Key>, 'Reactions'],
-      [<Key key="p">P</Key>, 'All players'],
       [<Key key="x">X</Key>, 'Split screen'],
       [<Key key="e">E</Key>, 'Draw (fades away)'],
       [<Key key="h">H</Key>, 'How to play'],

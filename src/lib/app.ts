@@ -7,6 +7,10 @@ export type Theme = 'light' | 'dark'
 export interface AppContext {
   theme: Theme
   toggleTheme: () => void
+  autoHide: boolean
+  toggleAutoHide: () => void
+  awayRecap: boolean
+  toggleAwayRecap: () => void
   sound: boolean
   toggleSound: () => void
   devMenu: boolean

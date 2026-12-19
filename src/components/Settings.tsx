@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from 'react'
 import { useApp } from '../lib/app.ts'
 import {
   Changelog as ChangelogIcon,
+  Clock,
   External,
   Gear,
   GitHub,
@@ -10,6 +11,7 @@ import {
   Lock,
   Moon,
   Note,
+  Piece,
   Sound,
   User,
   Wrench,
@@ -53,7 +55,10 @@ interface PanelRow {
 }
 
 export default function Settings({ privateRoom = false, help = false, openRef }: SettingsProps) {
-  const { theme, toggleTheme, sound, toggleSound, devMenu, toggleDevMenu, roomId } = useApp()
+  const {
+    theme, toggleTheme, autoHide, toggleAutoHide, sound, toggleSound,
+    awayRecap, toggleAwayRecap, devMenu, toggleDevMenu, roomId,
+  } = useApp()
   const [sharing, setSharing] = useState(false)
   const closeSharing = useCallback(() => setSharing(false), [])
   // Null when closed. The last panel stays up while the dialog closes.
@@ -139,17 +144,30 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
           <div className={`settings-panel settings-${shown}`} key={shown}>
             {shown === 'general' && (
               <>
-                <section className="settings-section" aria-labelledby="settings-prefs">
-                  <h2 className="label" id="settings-prefs">Preferences</h2>
+                <section className="settings-section" aria-labelledby="settings-appearance">
+                  <h2 className="label" id="settings-appearance">Appearance</h2>
                   <button className="settings-row" role="switch" aria-checked={dark} onClick={toggleTheme}>
                     <Moon />
                     <span>Dark mode</span>
                     <span className={`switch${dark ? ' on' : ''}`} aria-hidden="true" />
                   </button>
+                  <button className="settings-row" role="switch" aria-checked={autoHide} onClick={toggleAutoHide}>
+                    <Clock />
+                    <span>Auto-hide controls</span>
+                    <span className={`switch${autoHide ? ' on' : ''}`} aria-hidden="true" />
+                  </button>
+                </section>
+                <section className="settings-section" aria-labelledby="settings-prefs">
+                  <h2 className="label" id="settings-prefs">Preferences</h2>
                   <button className="settings-row" role="switch" aria-checked={sound} onClick={toggleSound}>
                     <Sound />
                     <span>Sounds</span>
                     <span className={`switch${sound ? ' on' : ''}`} aria-hidden="true" />
+                  </button>
+                  <button className="settings-row" role="switch" aria-checked={awayRecap} onClick={toggleAwayRecap}>
+                    <Piece />
+                    <span>While you were away</span>
+                    <span className={`switch${awayRecap ? ' on' : ''}`} aria-hidden="true" />
                   </button>
                   {import.meta.env.DEV && (
                     <button className="settings-row" role="switch" aria-checked={devMenu} onClick={toggleDevMenu}>
