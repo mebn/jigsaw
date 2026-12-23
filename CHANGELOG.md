@@ -1,5 +1,10 @@
 # Changelog
 
+## 23 December 2026
+
+- What was connected while you were away now glows on the table in rainbow colours.
+- New **Appearance** settings, with your own table background for light and dark mode.
+
 ## 19 December 2026
 
 - **While you were away** shows new connections and can be disabled in Settings.

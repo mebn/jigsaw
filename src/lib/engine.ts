@@ -13,6 +13,7 @@ import { isTyping, overlays } from './overlays.ts'
 import { Throttle } from './throttle.ts'
 import { store } from './storage.ts'
 import { calmMotion } from './motion.ts'
+import { newPatches } from './sections.ts'
 import type { ClientMessage, PieceMove, RefInput, ServerMessageOf, Spin, TrayInput } from '../../shared/protocol.ts'
 
 // ---- types ------------------------------------------------------------------
@@ -657,6 +658,11 @@ const PAN_BOOST = 3.5
 const PAN_RAMP = 1000
 // How quickly (ms) the camera gets up to speed when a key is pressed, and coasts to a stop after.
 const PAN_EASE = 90
+// How long (ms) what was connected while the player was away glows, fading in and out over GLOW_FADE,
+// and how long its colours take to go round.
+const GLOW_MS = 12000
+const GLOW_FADE = 600
+const GLOW_TURN = 5000
 const PAN_KEYS: Record<string, Vec2> = {
   ArrowLeft: [-1, 0],
   ArrowRight: [1, 0],
@@ -815,7 +821,7 @@ export class Engine {
   toCheck: Set<number>
   checkTimer: number
   pops: Pop[]
-  recentJoins?: { players: Map<number, string>; until: number }
+  recentJoins?: { patches: { cells: number[]; path: Path2D; cx: number; cy: number }[]; left: number; age: number }
   colors: EngineColors
   last: number
   done: boolean
@@ -5394,7 +5400,13 @@ export class Engine {
     this.liftHeld()
     if (this.stepObjs(dt)) again = true
 
-    if (this.recentJoins && this.recentJoins.until <= now) this.recentJoins = undefined
+    // Frames stop while the page is hidden, and so does this.
+    const rj = this.recentJoins
+    if (rj) {
+      rj.age += dt
+      rj.left -= dt
+      if (rj.left <= 0) this.recentJoins = undefined
+    }
     if (this.pops.length || this.recentJoins) over = true
     for (const [key, s] of this.strokes) {
       if (this.inkAlpha(s, now) <= 0) this.strokes.delete(key)
@@ -5888,7 +5900,6 @@ export class Engine {
       ctx.strokeRect(tb[0], tb[1], tb[2] - tb[0], tb[3] - tb[1])
       ctx.setLineDash([])
     }
-    if (this.recentJoins) this.paintConnections()
     this.drawPops()
     this.drawCursors(mine)
     const m = mine && this.marquee
@@ -5909,32 +5920,45 @@ export class Engine {
     }
   }
 
-  showConnections(players: Map<number, string>) {
-    if (!players.size) return
-    this.recentJoins = { players, until: performance.now() + 3500 }
+  // What was connected since the last visit (as RoomDetails has it) gets a rainbow border for a while:
+  // around each piece, or each module of them.
+  showConnections(pieces: [number, string][]) {
+    const patches = newPatches(pieces, this.g, this.room.cols, this.room.rows, this.geo).map(({ cells, edges, cx, cy }) => {
+      const path = new Path2D()
+      for (const line of edges) for (let k = 0; k < line.length; k += 2) k ? path.lineTo(line[k], line[k + 1]) : path.moveTo(line[k], line[k + 1])
+      return { cells, path, cx, cy }
+    })
+    this.recentJoins = patches.length ? { patches, left: GLOW_MS, age: 0 } : undefined
     this.invalidateOverlay()
   }
 
+  // Over the trays, so what's in one shows too.
   paintConnections() {
-    const { ctx, dpr, cam } = this
-    const { players, until } = this.recentJoins!
-    this.dirty = true
+    const { dpr, cam } = this
+    const ctx = this.octx!
+    const { patches, left, age } = this.recentJoins!
+    const alpha = Math.min(1, left / GLOW_FADE, age / GLOW_FADE)
+    const turn = calmMotion() ? 0 : (age / GLOW_TURN) * Math.PI * 2
     ctx.save()
-    ctx.globalAlpha = Math.min(1, Math.max(0, (until - performance.now()) / 650))
-    ctx.lineWidth = 2.5 / cam.z
-    for (const [i, player] of players) {
-      if (this.fr.lifted[i]) continue
-      this.poseInto(i)
+    ctx.lineCap = ctx.lineJoin = 'round'
+    for (const { cells, path, cx, cy } of patches) {
+      const a = cells[0]
+      // Picked up, or taken apart since.
+      if (this.fr.lifted[a] || cells.some((i) => this.g[i] !== this.g[a])) continue
+      this.poseInto(a)
       const [x, y] = this.toScreen(this.qx, this.qy)
-      const r = this.radius * cam.z
-      if (x < -r || y < -r || x > this.vw + r || y > this.vh + r) continue
-      ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, (this.ox + x) * dpr, (this.oy + y) * dpr)
+      const z = dpr * cam.z
+      ctx.setTransform(z, 0, 0, z, (this.ox + x) * dpr, (this.oy + y) * dpr)
       ctx.rotate(this.qa)
-      const path = (this.paths[i] ??= outlinePath(this.geo.pieces[i].outline))
-      ctx.strokeStyle = cursorColor(player)
-      ctx.fillStyle = ctx.strokeStyle + '50'
-      ctx.fill(path)
-      ctx.stroke(path)
+      const rainbow = ctx.createConicGradient(turn, cx, cy)
+      for (let k = 0; k <= 12; k++) rainbow.addColorStop(k / 12, `hsl(${k * 30} 95% 58%)`)
+      ctx.strokeStyle = rainbow
+      // A soft glow, then the border itself.
+      for (const [width, strength] of [[9, 0.3], [3.5, 1]]) {
+        ctx.globalAlpha = alpha * strength
+        ctx.lineWidth = width / cam.z
+        ctx.stroke(path)
+      }
     }
     ctx.restore()
   }
@@ -6190,7 +6214,7 @@ export class Engine {
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.clearRect(0, 0, this.overlay!.width, this.overlay!.height)
     }
-    this.cursorsDrawn = this.cursors.size > 0 || this.trays.length > 0 || this.refs.length > 0 || this.strokes.size > 0
+    this.cursorsDrawn = this.cursors.size > 0 || this.trays.length > 0 || this.refs.length > 0 || this.strokes.size > 0 || !!this.recentJoins
     this.stepButtons()
   }
 
@@ -6200,6 +6224,7 @@ export class Engine {
     if (this.strokes.size) this.paintInk(ctx, this.cam, this.vw, this.vh)
     this.drawRefButtons()
     this.drawTrayTags(mine)
+    if (this.recentJoins) this.paintConnections()
     if (!this.cursors.size) return
     this.paintCursors(ctx, this.cam, this.vw, this.vh)
   }

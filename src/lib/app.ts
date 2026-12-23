@@ -2,11 +2,15 @@ import { createContext, useContext } from 'react'
 import type { PlayerLogin } from '../../shared/protocol.ts'
 
 export type Theme = 'light' | 'dark'
+export type Backgrounds = Record<Theme, string | null>
 
 // What every page can reach: the look, sound and dev menu settings, and the logged in player.
 export interface AppContext {
   theme: Theme
   toggleTheme: () => void
+  // The table's background in each theme (#rrggbb), or null for the usual one.
+  background: Backgrounds
+  setBackground: (theme: Theme, color: string | null) => void
   autoHide: boolean
   toggleAutoHide: () => void
   awayRecap: boolean

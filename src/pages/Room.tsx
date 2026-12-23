@@ -21,7 +21,6 @@ import type { NameOf, Stats } from '../components/Players.tsx'
 import Podium from '../components/Podium.tsx'
 import Reactions from '../components/Reactions.tsx'
 import Celebration from '../components/Celebration.tsx'
-import AwayButton from '../components/AwayButton.tsx'
 import DevMenu, { previewRecap } from '../components/DevMenu.tsx'
 import { useLinger } from '../lib/linger.ts'
 import { learnAvatars } from '../lib/avatars.ts'
@@ -42,7 +41,6 @@ import { canFullscreen, toggleFullscreen } from '../lib/fullscreen.ts'
 
 // Windows that are opened now and then, loaded when first opened.
 const BasicsDialog = lazy(() => import('../components/Help.tsx').then((m) => ({ default: m.BasicsDialog })))
-const AwaySections = lazy(() => import('../components/AwaySections.tsx'))
 const loadShare = () => import('../components/ShareDialog.tsx')
 const ShareDialog = lazy(loadShare)
 
@@ -124,7 +122,7 @@ interface RoomProps {
 }
 
 export default function Room({ id, leaving = false, arriving = false, onArrived }: RoomProps) {
-  const { name, player, playerId, theme, autoHide, awayRecap, ensureName, devMenu } = useApp()
+  const { name, player, playerId, theme, background, autoHide, awayRecap, ensureName, devMenu } = useApp()
   const passphrase = useRef(player?.passphrase ?? null)
   passphrase.current = player?.passphrase ?? null
   // Player names by id. Names aren't unique, so everything is stored by player id and looked up here.
@@ -215,24 +213,18 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   const closeShare = useCallback(() => setSharing(false), [])
   const [shareShown, shareClosing] = useLinger(sharing)
   const [podiumShown, podiumClosing] = useLinger(podium)
-  const [recap, setRecap] = useState<RoomDetails | null>(null)
-  const [preview, setPreview] = useState<RoomDetails | null>(null)
-  const [previewKey, setPreviewKey] = useState(0)
-  const [reviewing, setReviewing] = useState(false)
-  const review = awayRecap ? preview ?? recap : null
-  // Turning the switch back on should only affect future visits.
+  // What was connected since the last visit, until it's shown on the table.
+  const [recap, setRecap] = useState<RoomDetails['newPieces'] | null>(null)
   useEffect(() => {
-    if (awayRecap) return
-    setRecap(null)
-    setPreview(null)
-    setReviewing(false)
-  }, [awayRecap, recap])
-  const prompt = !!review && !reviewing && !arriving && !leaving && !basicsShown
-  const dismiss = () => {
-    setReviewing(false)
-    if (preview) setPreview(null)
-    else setRecap(null)
-  }
+    // Turning the switch back on should only affect future visits.
+    if (!awayRecap) {
+      setRecap(null)
+      engine?.showConnections([])
+    } else if (engine && recap && !arriving && !leaving) {
+      engine.showConnections(recap)
+      setRecap(null)
+    }
+  }, [engine, awayRecap, recap, arriving, leaving])
   const [party, setParty] = useState(false)
   // Bumped to play the celebration again from the start, see the dev menu.
   const [partyKey, setPartyKey] = useState(0)
@@ -358,7 +350,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         if (!room.preview && !room.private && mine)
           setTimeout(() => !dead && passphrase.current && api.preview(id, passphrase.current, renderPreview(image)).catch(() => {}), 1000)
         setSession({ engine: e, sock, room: latest ?? room })
-        if (room.newPieces?.length) setRecap(room)
+        if (room.newPieces?.length) setRecap(room.newPieces)
         // Pieces left out of line in their group (see Engine.repair) are put right, now that it can say so.
         e.checkGroups()
         for (const ref of takeLocalRefs(id)) {
@@ -403,7 +395,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
 
   useEffect(() => {
     engine?.setColors(readColors())
-  }, [engine, theme])
+  }, [engine, theme, background])
 
   useEffect(() => {
     engine?.setDrawMode(drawMode)
@@ -608,11 +600,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
       {party && <Celebration key={partyKey} onDone={endParty} />}
       {import.meta.env.DEV && devMenu && engine && (
         <DevMenu
-          onRecap={() => {
-            if (!session) return
-            setPreview(previewRecap(session.room))
-            setPreviewKey((k) => k + 1)
-          }}
+          onRecap={() => engine.showConnections(previewRecap(engine.room))}
           onConnect={() => engine.devConnect()}
           onRestart={() => {
             engine.devRestart()
@@ -631,29 +619,14 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
           }}
         />
       )}
-      {engine && review && reviewing && (
-        <Suspense fallback={null}>
-          <AwaySections room={review} engine={engine} preview={!!preview} onClose={dismiss} />
-        </Suspense>
-      )}
-      {engine && (done || prompt) && (
-        <div className={`float bc${prompt ? ' has-recap' : ''}`} onContextMenu={noMenu}>
-          {prompt && (
-            <>
-              <AwayButton key={preview ? previewKey : 'return'} open={() => setReviewing(true)} dismiss={dismiss} />
-              {done && <span className="bar-sep" />}
-            </>
-          )}
-          {done && (
-            <>
-              <button className="icon-btn" onClick={() => setPodium(true)} aria-label="Podium" data-tip="Top players">
-                <PodiumIcon />
-              </button>
-              <button className="icon-btn" onClick={() => setSharing(true)} aria-label="Share" data-tip="Share a picture or a timelapse">
-                <Share />
-              </button>
-            </>
-          )}
+      {engine && done && (
+        <div className="float bc" onContextMenu={noMenu}>
+          <button className="icon-btn" onClick={() => setPodium(true)} aria-label="Podium" data-tip="Top players">
+            <PodiumIcon />
+          </button>
+          <button className="icon-btn" onClick={() => setSharing(true)} aria-label="Share" data-tip="Share a picture or a timelapse">
+            <Share />
+          </button>
         </div>
       )}
       {podiumShown && ranked && (
