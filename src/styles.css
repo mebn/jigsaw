@@ -279,6 +279,12 @@ button {
 .float:hover::before {
   opacity: 1;
 }
+/* A table background that goes against the theme (see lib/background.ts): the bars turn thick, so what's on
+   them still reads. */
+:root[data-table="contrast"] .room {
+  --glass: var(--glass-thick);
+  --glass-fx: var(--glass-fx-thick);
+}
 /* For those who asked their system for less see-through: solid panes. */
 @media (prefers-reduced-transparency: reduce) {
   :root {
@@ -2015,11 +2021,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 
 .tray-ghost {
   position: fixed;
-  top: -24px;
+  top: -27px;
   left: -36px;
   z-index: 50;
   width: 72px;
-  height: 48px;
+  height: 54px;
   border: 1.5px solid var(--sel);
   border-radius: 6px;
   background: color-mix(in srgb, var(--sel) 14%, transparent);
@@ -2812,6 +2818,141 @@ button.basics-more {
 .settings-row span:first-of-type {
   flex: 1;
 }
+.color-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.color-line .settings-row {
+  flex: 1;
+}
+.color-code {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.color-swatch {
+  flex: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.color-reset {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+}
+.color-reset:hover {
+  background: var(--hover);
+  color: inherit;
+}
+.color-reset svg {
+  width: 16px;
+  height: 16px;
+}
+/* The colour picker (see ColorPicker.tsx), under the row that opened it and in line with its text. */
+.color-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 340px;
+  padding: 6px 8px 12px 34px;
+}
+.color-shades {
+  position: relative;
+  height: 140px;
+  border-radius: 10px;
+  background:
+    linear-gradient(transparent, #000),
+    linear-gradient(to right, #fff, transparent),
+    hsl(var(--hue) 100% 50%);
+  box-shadow: inset 0 0 0 1px var(--line);
+  cursor: crosshair;
+  touch-action: none;
+}
+.color-shades:focus-visible {
+  outline: 2px solid var(--sel);
+  outline-offset: 2px;
+}
+.color-spot {
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  width: 18px;
+  height: 18px;
+  margin: -9px;
+  border: 2.5px solid #fff;
+  border-radius: 50%;
+  background: var(--color);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3), 0 1px 4px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+.color-picker .color-hue {
+  --rainbow: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  width: 100%;
+}
+.color-picker .color-hue::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--rainbow);
+}
+.color-picker .color-hue::-moz-range-track {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--rainbow);
+}
+.color-picker .color-hue::-moz-range-progress {
+  background: none;
+}
+.color-picker .color-hue::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -4px;
+  border: 2.5px solid #fff;
+  background: hsl(var(--hue) 100% 50%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3);
+}
+.color-picker .color-hue::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 2.5px solid #fff;
+  background: hsl(var(--hue) 100% 50%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3);
+}
+.color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.color-presets {
+  display: flex;
+  gap: 7px;
+}
+.color-presets button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.color-presets button.on {
+  outline: 2px solid var(--sel);
+  outline-offset: 2px;
+}
+.color-picker .color-hex {
+  width: 92px;
+}
 .switch {
   position: relative;
   flex: none;
@@ -2973,76 +3114,6 @@ button.link:hover {
   color: #fff;
 }
 
-/* Keep the return prompt available even when idle controls fade out. */
-.room.idle .float.has-recap {
-  opacity: 1;
-  pointer-events: auto;
-}
-.float.has-recap,
-.away-map .float.map-tools {
-  background-color: var(--glass-thick);
-}
-.away-prompt {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border-radius: 999px;
-  overflow: hidden;
-}
-.away-open {
-  width: auto;
-  padding: 0 8px 0 16px;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 500;
-}
-.away-dismiss svg {
-  padding: 3px;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--ring);
-}
-.away-prompt .icon-btn:focus-visible {
-  outline-offset: -3px;
-}
-/* Slide the tint behind both controls, leaving the label and close icon fixed. */
-.away-time {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-  animation: away-countdown 12s linear forwards;
-}
-.away-prompt:is(:hover, :focus-within) .away-time,
-.away-time[data-paused="true"] {
-  animation-play-state: paused;
-}
-@keyframes away-countdown {
-  to { transform: translateX(-100%); }
-}
-.modal-bg.map-bg.away-map {
-  --scrim: rgba(8, 10, 16, 0.53);
-  --scrim-fx: blur(7px) saturate(0.65);
-}
-.away-map .map-picture {
-  box-shadow: none;
-  animation: none;
-}
-.away-sections {
-  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.28));
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-.away-count {
-  padding: 0 10px 0 14px;
-  font-size: 13px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
 /* ---- podium (finished jigsaws) ---- */
 
 /* A finished jigsaw's podium and share buttons, in a bar at the bottom middle. */

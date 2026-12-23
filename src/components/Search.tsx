@@ -82,8 +82,8 @@ export default function Search({ engine, nameOf, closing, onClose }: SearchProps
         kind: 'tray' as const,
         key: `t:${t.id}`,
         text: trayName(t),
-        meta: [t.num ? `Tray ${t.num}` : 'Tray', plural(t.pieces.length, 'piece')],
-        hay: `${t.name}\ntray ${t.num || ''}`.toLowerCase(),
+        meta: [t.num ? `Workspace ${t.num}` : 'Workspace', plural(t.pieces.length, 'piece')],
+        hay: `${t.name}\nworkspace ${t.num || ''}`.toLowerCase(),
         box: { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + t.h },
         fill: 0.75,
         id: t.id,
@@ -124,13 +124,13 @@ export default function Search({ engine, nameOf, closing, onClose }: SearchProps
 
   return createPortal(
     <div ref={ref} tabIndex={-1} inert={closing} className={`modal-bg search-bg${closing ? ' closing' : ''}`} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal search" role="dialog" aria-modal="true" aria-label="Search notes and trays">
+      <div className="modal search" role="dialog" aria-modal="true" aria-label="Search notes and workspaces">
         <label className="search-field">
           <SearchIcon />
           <TextField
             ref={search}
             value={query}
-            placeholder="Search notes and trays"
+            placeholder="Search notes and workspaces"
             aria-label="Search"
             role="combobox"
             aria-expanded="true"
@@ -144,13 +144,13 @@ export default function Search({ engine, nameOf, closing, onClose }: SearchProps
         <div ref={listRef} className="search-results" id="search-results" role="listbox">
           {!results.length && (
             <p className="search-empty">
-              {all.length ? <>Nothing matches “{query.trim()}”.</> : <>No notes or named trays yet.</>}
+              {all.length ? <>Nothing matches “{query.trim()}”.</> : <>No notes or named workspaces yet.</>}
             </p>
           )}
           {results.map((r, i) => [
             r.kind !== results[i - 1]?.kind && (
               <h2 key={r.kind} className="search-section">
-                {r.kind === 'tray' ? 'Trays' : 'Notes'}
+                {r.kind === 'tray' ? 'Workspaces' : 'Notes'}
                 <span>{results.filter((x) => x.kind === r.kind).length}</span>
               </h2>
             ),

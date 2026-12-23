@@ -3,23 +3,16 @@ import { previewChords } from '../lib/sound.ts'
 import { useApp } from '../lib/app.ts'
 import type { RoomDetails } from '../../shared/protocol.ts'
 
-// Two local sample joins, including on an empty or finished table.
-export function previewRecap(room: RoomDetails): RoomDetails {
-  const { cols, rows } = room
+// Two patches to show as connected while away, wherever their pieces are now.
+export function previewRecap({ cols, rows }: Pick<RoomDetails, 'cols' | 'rows'>) {
   const newPieces: [number, string][] = []
-  const pieces = room.pieces.slice()
   for (const [k, f] of [0.25, 0.75].entries()) {
     const x = Math.floor(cols * f)
     const y = Math.floor(rows * f)
-    for (let r = Math.max(0, y - 1); r <= Math.min(y + k, rows - 1); r++) {
-      for (let c = Math.max(0, x - 1); c <= Math.min(x + 1, cols - 1); c++) {
-        const i = r * cols + c
-        pieces[i] = { ...pieces[i], g: k }
-        newPieces.push([i, `preview-${k}`])
-      }
-    }
+    for (let r = Math.max(0, y - 1); r <= Math.min(y + k, rows - 1); r++)
+      for (let c = Math.max(0, x - 1); c <= Math.min(x + 1, cols - 1); c++) newPieces.push([r * cols + c, 'preview'])
   }
-  return { ...room, pieces, newPieces }
+  return newPieces
 }
 
 // Shortcuts for testing, under the top middle toolbar. Only in development (npm run dev), and only

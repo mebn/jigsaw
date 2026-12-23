@@ -102,3 +102,79 @@ test('shadow blur bounds cover rotated pieces and trays without exceeding the ma
   trays.put([240, 240, 300, 300], [0, 0, 0, 1], [0, 0, 0, 1], 2, 1, 1, Math.PI / 4)
   assert.deepEqual(shadowBounds(frame, [0, 1], 3, 100, 100), [41, 16, 59, 84])
 })
+
+// An engine with pieces at the given points, in tray 'w' where given, seen one to one with the world
+// point (0, 0) at the top left.
+function table(points, trays, extra = {}) {
+  const n = points.length
+  return Object.assign(Object.create(Engine.prototype), {
+    n,
+    x: Float64Array.from(points, (p) => p[0]),
+    y: Float64Array.from(points, (p) => p[1]),
+    r: new Int8Array(n),
+    g: Int32Array.from(points, (_, i) => i),
+    tray: points.map((p) => p[2] ?? null),
+    trays: trays.map((t) => ({ ...t, pieces: points.flatMap((p, i) => (p[2] === t.id ? [i] : [])) })),
+    moving: new Map(), remote: new Map(), glides: new Map(), held: new Map(),
+    sel: new Set(), selRefs: new Set(), selNotes: new Set(), refs: [], traySel: null,
+    geo: { w: 100, h: 100, S: 100, pad: 20 }, radius: 80,
+    cam: { x: 500, y: 500, z: 1 }, vw: 1000, vh: 1000, ox: 0, oy: 0, pane: 0,
+    withGroups: (ids) => new Set(ids),
+    invalidateOverlay() {},
+    ...extra,
+  })
+}
+
+test('a workspace grows around pieces that stick out and never shrinks', () => {
+  const e = table([[200, 200, 'w'], [650, 300, 'w']], [{ id: 'w', x: 100, y: 100, w: 500, h: 500 }])
+  const [t] = e.trays
+  assert.equal(e.growTray(t), true)
+  assert.deepEqual([t.x, t.y, t.h], [100, 100, 500])
+  assert.equal(t.w, 650 + e.trayEdge - 100)
+  e.x[1] = 300
+  const { w } = t
+  assert.equal(e.growTray(t), false)
+  assert.equal(t.w, w)
+})
+
+test('a workspace is held by its border and corners, and its floor is the table', () => {
+  const e = table([], [{ id: 'w', x: 100, y: 100, w: 500, h: 400 }])
+  const part = (x, y, touch) => e.trayHit(x, y, touch)?.part
+  assert.equal(part(350, 300), 'floor')
+  assert.equal(part(350, 103), 'edge')
+  assert.equal(part(350, 97), 'edge')
+  assert.equal(part(350, 90), undefined)
+  assert.equal(part(350, 90, true), 'edge')
+  assert.equal(part(598, 498), 'corner')
+  // The menu button is there.
+  assert.equal(part(598, 102), 'edge')
+  // Too small on the screen to work in.
+  e.trays[0].w = 40
+  assert.equal(part(120, 300), 'edge')
+})
+
+test('a selection box keeps to the workspace it was started in, or to the table', () => {
+  let picked
+  const e = table([[200, 200, 'w'], [300, 200, 'w'], [350, 250], [800, 200]], [{ id: 'w', x: 100, y: 100, w: 400, h: 400 }], {
+    setSelection: (pieces) => { picked = [...pieces] },
+  })
+  const drag = (tray) => {
+    e.marquee = { wx0: 150, wy0: 150, sx: 900, sy: 900, base: new Set(), baseRefs: new Set(), baseNotes: new Set(), tray }
+    e.updateMarquee()
+  }
+  drag('w')
+  assert.deepEqual(picked, [0, 1])
+  assert.deepEqual(e.marqueeBox(e.marquee), [150, 150, 500, 500])
+  drag(null)
+  assert.deepEqual(picked, [2, 3])
+})
+
+test('resizing a workspace stops at the pieces in it', () => {
+  const e = table([[300, 300, 'w']], [{ id: 'w', x: 100, y: 100, w: 500, h: 500 }], {
+    traySize: { id: 'w', cx: 1, cy: 1, dx: 0, dy: 0 }, out: { tray: { call() {} } }, invalidateView() {},
+  })
+  e.moveTraySize(700, 650)
+  assert.deepEqual([e.trays[0].x, e.trays[0].y, e.trays[0].w, e.trays[0].h], [100, 100, 600, 550])
+  e.moveTraySize(0, 0)
+  assert.equal(e.trays[0].x + e.trays[0].w, 300 + e.trayEdge)
+})

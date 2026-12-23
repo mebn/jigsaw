@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { isPlainKey, isTyping, useDialog } from '../lib/overlays.ts'
 import { store } from '../lib/storage.ts'
@@ -30,9 +30,8 @@ interface View {
 
 interface PictureMapProps {
   roomId: string
-  src?: string
-  color?: string
-  recap?: { size: { w: number; h: number }; content: ReactNode; count: number }
+  src: string
+  color: string
   closing?: boolean
   onClose: () => void
 }
@@ -89,18 +88,14 @@ const path = (pts: number[]) => {
   return d
 }
 
-export default function PictureMap({ roomId, src, color, recap, closing, onClose }: PictureMapProps) {
-  // The return view always shows the whole picture and leaves Q's zoom,
-  // drawing and undo history alone.
-  const review = !!recap
+export default function PictureMap({ roomId, src, color, closing, onClose }: PictureMapProps) {
   const { ref: bg, onTop } = useDialog(!closing, onClose)
-  const [natural, setSize] = useState<{ w: number; h: number } | null>(null)
-  const size = recap?.size ?? natural
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null)
   const [view, setView] = useState<View>(UNPLACED)
   const viewRef = useRef(view)
   viewRef.current = view
   const [draw, setDraw] = useState(false)
-  const [lines, setLinesState] = useState<Line[]>(() => review ? [] : loadLines(roomId))
+  const [lines, setLinesState] = useState<Line[]>(() => loadLines(roomId))
   const linesRef = useRef(lines)
   const hist = useRef(historyOf(roomId))
   const setLines = useCallback((next: Line[]) => {
@@ -126,8 +121,8 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
   }
 
   useEffect(() => {
-    if (!review) store.setJson(key(roomId), lines.length ? lines : null)
-  }, [roomId, lines, review])
+    store.setJson(key(roomId), lines.length ? lines : null)
+  }, [roomId, lines])
 
   // The view that fits the whole picture on the screen.
   const fitView = useCallback((): View | null => {
@@ -149,7 +144,7 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
     const restore = () => {
       const fv = fitView()
       if (!fv) return
-      const spot = review ? null : loadSpot(roomId)
+      const spot = loadSpot(roomId)
       if (!spot) return setView(fv)
       const s = Math.min(Math.max(MAX_SCALE, fv.s), fv.s * Math.max(0.5, spot.z))
       setView({ x: el.clientWidth / 2 - spot.cx * s, y: el.clientHeight / 2 - spot.cy * s, s })
@@ -157,19 +152,19 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
     restore()
     window.addEventListener('resize', restore)
     return () => window.removeEventListener('resize', restore)
-  }, [fitView, roomId, review])
+  }, [fitView, roomId])
   // Remembers where it is, once the picture is shown.
   useEffect(() => {
     const fv = fitView()
     const el = bg.current
-    if (review || !fv || !el || view === UNPLACED) return
+    if (!fv || !el || view === UNPLACED) return
     const spot: Spot = {
       cx: Math.round((el.clientWidth / 2 - view.x) / view.s),
       cy: Math.round((el.clientHeight / 2 - view.y) / view.s),
       z: Math.round((view.s / fv.s) * 1000) / 1000,
     }
     store.setJson(spotKey(roomId), spot)
-  }, [view, fitView, roomId, review])
+  }, [view, fitView, roomId])
 
   // Zooms by f around a point on the screen (relative to the overlay), within limits.
   const zoomAt = useCallback(
@@ -188,16 +183,16 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
   useEffect(() => {
     if (closing) return
     const onKey = (e: KeyboardEvent) => {
-      if (!onTop() || (!review && isTyping(e))) return
+      if (!onTop() || isTyping(e)) return
       const k = e.key.toLowerCase()
       if ((e.metaKey || e.ctrlKey) && !e.altKey && (k === 'z' || k === 'y')) {
         e.preventDefault()
-        if (!review) step(k === 'z' && !e.shiftKey)
+        step(k === 'z' && !e.shiftKey)
         return
       }
       if (!isPlainKey(e)) return
       if (k === 'q') onClose()
-      else if (!review && k === 'e') setDraw((d) => !d)
+      else if (k === 'e') setDraw((d) => !d)
       else if (k === 'c') fit()
       else if (k === '+' || k === '=' || k === '-' || k === '_') {
         const el = bg.current!
@@ -207,7 +202,7 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [closing, onClose, fit, zoomAt, step, onTop, review])
+  }, [closing, onClose, fit, zoomAt, step, onTop])
 
   // Wheel zooms around the pointer; not passive, so the page doesn't scroll or zoom.
   useEffect(() => {
@@ -303,9 +298,9 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
       tabIndex={-1}
       aria-modal="true"
       inert={closing}
-      className={`modal-bg map-bg${review ? ' away-map' : ''}${draw ? ' drawing' : ''}${closing ? ' closing' : ''}`}
+      className={`modal-bg map-bg${draw ? ' drawing' : ''}${closing ? ' closing' : ''}`}
       role="dialog"
-      aria-label={review ? 'While you were away' : 'The picture'}
+      aria-label="The picture"
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
@@ -321,15 +316,13 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
           visibility: view === UNPLACED ? 'hidden' : 'visible',
         }}
       >
-        {recap ? recap.content : (
-          <img
-            src={src}
-            alt=""
-            draggable={false}
-            onLoad={(e) => setSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-          />
-        )}
-        {!review && size && (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          onLoad={(e) => setSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+        />
+        {size && (
           <svg viewBox={`0 0 ${size.w} ${size.h}`} width={size.w} height={size.h} aria-hidden="true">
             {[...lines, ...(cur ? [cur] : [])].map((l, i) => (
               <path key={i} d={path(l.pts)} stroke={color} strokeWidth={l.w} />
@@ -338,31 +331,25 @@ export default function PictureMap({ roomId, src, color, recap, closing, onClose
         )}
       </div>
       <div className="float map-tools">
-        {recap ? (
-          <span className="away-count">{recap.count} new piece{recap.count === 1 ? '' : 's'}</span>
-        ) : (
-          <>
-            <button
-              className={`icon-btn${draw ? ' on' : ''}`}
-              onClick={() => setDraw((d) => !d)}
-              aria-pressed={draw}
-              aria-label="Draw"
-              data-tip="Draw on the picture, only you see it"
-              data-key="E"
-            >
-              <Pencil />
-            </button>
-            <button
-              className="icon-btn"
-              onClick={() => setLines([])}
-              disabled={!lines.length}
-              aria-label="Clear drawing"
-              data-tip="Clear the drawing"
-            >
-              <Trash />
-            </button>
-          </>
-        )}
+        <button
+          className={`icon-btn${draw ? ' on' : ''}`}
+          onClick={() => setDraw((d) => !d)}
+          aria-pressed={draw}
+          aria-label="Draw"
+          data-tip="Draw on the picture, only you see it"
+          data-key="E"
+        >
+          <Pencil />
+        </button>
+        <button
+          className="icon-btn"
+          onClick={() => setLines([])}
+          disabled={!lines.length}
+          aria-label="Clear drawing"
+          data-tip="Clear the drawing"
+        >
+          <Trash />
+        </button>
         <span className="bar-sep" />
         <button className="icon-btn" onClick={onClose} aria-label="Close" data-tip="Close" data-key="Q">
           <Close />

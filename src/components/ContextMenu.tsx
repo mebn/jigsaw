@@ -93,9 +93,9 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
     { label: 'Sort into a grid', keys: 'G', run: () => engine.sortSelection(), off: empty },
     { label: 'Sort in random order', keys: 'Shift + G', run: () => engine.sortSelection(true), off: empty },
   ]
-  // Trays to send pieces to: numbered ones, as "Tray 1 (name)" if they have a name, and named ones.
+  // Trays to send pieces to: numbered ones, as "Workspace 1 (name)" if they have a name, and named ones.
   const sendTo: MenuItem[] = engine.trays.filter((t) => t.num || trayName(t)).sort(trayOrder).map((t) => ({
-    label: t.num ? `Tray ${t.num}${trayName(t) ? ` (${trayName(t)})` : ''}` : trayName(t),
+    label: t.num ? `Workspace ${t.num}${trayName(t) ? ` (${trayName(t)})` : ''}` : trayName(t),
     keys: t.num ? String(t.num) : '',
     run: () => engine.sendToTray(t.id),
   }))
@@ -108,7 +108,13 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
           { label: 'Select all', keys: 'Ctrl + A', run: () => engine.selectAll() },
         ]
       : at.kind === 'tray'
-        ? [...turn, { label: 'Auto sort', keys: tray?.auto ? 'On' : 'Off', run: () => engine.setTrayAuto(at.id!, !tray?.auto) }, remove('Remove tray')]
+        ? [
+            { label: engine.focusHere()?.id === at.id ? 'Leave focus' : 'Focus', keys: 'Double click', run: () => engine.toggleFocus(at.id!) },
+            ...turn,
+            { label: 'Fit to pieces', keys: '', run: () => engine.shrinkTray(at.id!), off: empty },
+            { label: 'Auto sort', keys: tray?.auto ? 'On' : 'Off', run: () => engine.setTrayAuto(at.id!, !tray?.auto) },
+            remove('Remove workspace'),
+          ]
         : at.kind === 'ref'
           ? [
               { label: 'Trim', keys: '', run: () => engine.startTrim(at.id!) },
@@ -190,8 +196,8 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
             compact
             value={name}
             maxLength={LIMITS.trayName}
-            placeholder="Name this tray"
-            aria-label="Tray name"
+            placeholder="Name this workspace"
+            aria-label="Workspace name"
             onChange={(e) => {
               setName(e.target.value)
               draft.current = e.target.value
@@ -199,7 +205,7 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
             onBlur={saveName}
             onKeyDown={(e) => e.key === 'Enter' && onClose()}
           />
-          <div className="tray-colors" role="radiogroup" aria-label="Tray colour">
+          <div className="tray-colors" role="radiogroup" aria-label="Workspace colour">
             {Object.entries(TRAY_COLORS).map(([key, hex]) => (
               <button
                 key={key}

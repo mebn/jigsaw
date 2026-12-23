@@ -7,6 +7,7 @@ import type { AccountMode } from './components/Account.tsx'
 import { api } from './lib/api.ts'
 import { AppCtx } from './lib/app.ts'
 import type { AppContext, Theme } from './lib/app.ts'
+import { applyBackground, readBackgrounds, saveBackground } from './lib/background.ts'
 import { ERRORS } from '../shared/protocol.ts'
 import type { PlayerLogin } from '../shared/protocol.ts'
 import { useLinger } from './lib/linger.ts'
@@ -70,6 +71,18 @@ function useTheme() {
   return [theme, toggle] as const
 }
 
+// The table's background in each theme, chosen in this browser. A layout effect for the same reason.
+function useBackground(theme: Theme) {
+  const [background, setAll] = useState(readBackgrounds)
+  const color = background[theme]
+  useLayoutEffect(() => applyBackground(theme, color), [theme, color])
+  const set = useCallback((which: Theme, value: string | null) => {
+    saveBackground(which, value)
+    setAll((v) => ({ ...v, [which]: value }))
+  }, [])
+  return [background, set] as const
+}
+
 // These switches default to on. Only an explicit opt-out needs storing.
 function usePreference(key: 'autoHide' | 'awayRecap') {
   const [enabled, setEnabled] = useState(() => store.get(key) !== '0')
@@ -128,6 +141,7 @@ export default function App() {
     )
   }, [shownRoom, Room])
   const [theme, toggleTheme] = useTheme()
+  const [background, setBackground] = useBackground(theme)
   // Windows and toolbars keep below a MacBook's notch in fullscreen.
   const notch = useNotch()
   useEffect(() => {
@@ -255,6 +269,8 @@ export default function App() {
   const ctx: AppContext = {
     theme,
     toggleTheme,
+    background,
+    setBackground,
     autoHide,
     toggleAutoHide,
     awayRecap,

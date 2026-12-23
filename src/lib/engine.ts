@@ -13,6 +13,7 @@ import { isTyping, overlays } from './overlays.ts'
 import { Throttle } from './throttle.ts'
 import { store } from './storage.ts'
 import { calmMotion } from './motion.ts'
+import { newPatches } from './sections.ts'
 import type { ClientMessage, PieceMove, RefInput, ServerMessageOf, Spin, TrayInput } from '../../shared/protocol.ts'
 
 // ---- types ------------------------------------------------------------------
@@ -356,6 +357,8 @@ interface Marquee {
   base: Set<number>
   baseRefs: Set<string>
   baseNotes: Set<string>
+  // The tray it was started in, whose pieces are all it selects.
+  tray: string | null
 }
 // Images, notes and trays carried with a finger, without pieces: they ride above it like held
 // pieces (TOUCH_LIFT), easing up (value 0 to 1) once they start moving. Where the finger is (sx, sy).
@@ -380,8 +383,33 @@ interface RefHit {
   cx?: number
   cy?: number
 }
+// A tray under a point, see trayPart(): its floor, which acts like the table, its border (edge), which
+// moves it, or corner (cx, cy), which resizes it. out: just outside it, on the edge all the same.
 interface TrayHit {
   tray: Tray
+  part: 'floor' | 'edge' | 'corner'
+  cx?: number
+  cy?: number
+  out?: boolean
+}
+// A tray being resized from corner (cx, cy), which is (dx, dy) from the pointer (world units).
+interface TraySize {
+  id: string
+  pointer: number
+  cx: number
+  cy: number
+  dx: number
+  dy: number
+  moved: boolean
+}
+// Focus mode: one tray fills a pane and the rest is dimmed (value 0 to 1), until it's left (on: false),
+// when the camera goes back to where it was.
+interface Focus {
+  id: string
+  pane: number
+  back: Cam
+  on: boolean
+  value: number
 }
 interface RefDrag {
   ref: Ref
@@ -402,15 +430,6 @@ interface RefShift {
   pointer: number
   sx0: number
   sy0: number
-}
-interface TrayShift {
-  th: TrayHit
-  i: number
-  pointer: number
-  sx0: number
-  sy0: number
-  wx: number
-  wy: number
 }
 interface RefFade {
   ref: Ref
@@ -560,8 +579,20 @@ const SWAY_DAMP = 18
 const SWAY_MAX = 0.15
 const SWAY_ACC_MS = 60
 // The size of an empty tray, in piece sizes.
-const TRAY_W = 6
-const TRAY_H = 4
+const TRAY_W = 8
+const TRAY_H = 6
+// How far from a tray's border (screen px) a press takes hold of it: inside, outside, and along it from
+// a corner. With a finger, further.
+const TRAY_GRIP = { mouse: { inner: 8, outer: 5, corner: 16 }, touch: { inner: 18, outer: 12, corner: 28 } }
+// Two presses on a tray within this long (ms) are a double click.
+const DOUBLE_MS = 400
+// How long (ms) the rest of the table takes to dim around a tray in focus.
+const DIM_MS = 220
+// How long (ms) what was connected while the player was away glows, fading in and out over GLOW_FADE,
+// and how long its colours take to go round.
+const GLOW_MS = 12000
+const GLOW_FADE = 600
+const GLOW_TURN = 5000
 // How far the table reaches from the middle of the pieces, in multiples of the jigsaw's size (see bounds).
 const TABLE = 10
 // How far a press may move and still count as a click.
@@ -736,7 +767,6 @@ export class Engine {
   refSel: string | null
   refDrag: RefDrag | null
   refShift: RefShift | null
-  trayShift: TrayShift | null
   refFade: RefFade | null
   hovered: string | null
   menuFor: string | null
@@ -745,6 +775,13 @@ export class Engine {
   trays: Tray[]
   traySel: string | null
   trayNames?: Map<string, { rect: Rect4; text: string }>
+  // Where each tray's number and name are in the active pane, which move it like its border.
+  trayTags?: Map<string, Rect4>
+  traySize: TraySize | null = null
+  // The last press on a tray, for noticing a double click.
+  trayPress: { id: string; sx: number; sy: number; t: number } | null = null
+  focus: Focus | null = null
+  focusT = 0
   hist: { undo: HistoryStep[]; redo: HistoryStep[] }
   sh: PieceSnapshot
   shTray!: Map<number, string>
@@ -807,6 +844,7 @@ export class Engine {
     cursor: new Throttle(CURSOR_MS, () => this.sendCursor()),
     live: new Throttle(LIVE_MS, () => this.sendLive()),
     ref: new Throttle(LIVE_MS, () => this.sendRefLive()),
+    tray: new Throttle(LIVE_MS, () => this.sendTrayLive()),
     ink: new Throttle(LIVE_MS, () => this.sendInk()),
     sway: new Throttle(LIVE_MS, () => this.sendSway()),
   }
@@ -815,7 +853,9 @@ export class Engine {
   toCheck: Set<number>
   checkTimer: number
   pops: Pop[]
-  recentJoins?: { players: Map<number, string>; until: number }
+  // Patches connected since the last visit, glowing for a while: how long is left (ms), and how long
+  // they've shown. See showConnections().
+  recentJoins?: { patches: { cells: number[]; path: Path2D; cx: number; cy: number }[]; left: number; age: number }
   colors: EngineColors
   last: number
   done: boolean
@@ -873,6 +913,7 @@ export class Engine {
   dirty?: boolean
   pointerAt!: Vec2 | null
   shift?: boolean
+  alt?: boolean
   away?: boolean
   trackpadUntil?: number
   cursorsDrawn?: boolean
@@ -989,9 +1030,6 @@ export class Engine {
     this.refDrag = null
     // A shift press on an image, until it turns out to be a click or a resize: { rh, pointer, sx0, sy0 }.
     this.refShift = null
-    // A shift press on a piece in a tray, until it turns out to be a click (select the piece) or a
-    // drag (move the tray): { th, i, pointer, sx0, sy0, wx, wy }.
-    this.trayShift = null
     // An alt drag on an image, changing its opacity: { ref, pointer, sx0, op0, moved }.
     this.refFade = null
     // Tray and image buttons show only while the pointer is over their tray or image: hovered is that
@@ -1003,8 +1041,8 @@ export class Engine {
     this.btnT = 0
 
     // Trays, shared by the room: { id, x, y, w, h, color, pieces, author } in world units, x and y
-    // being the top left corner. pieces lists the pieces in it (from this.tray), which it fits itself
-    // around. The last one is on top. One can be selected: space and G then work on its pieces,
+    // being the top left corner. pieces lists the pieces in it (from this.tray). It keeps the size it's
+    // given, growing when pieces stick out of it. The last one is on top. One can be selected: space and G then work on its pieces,
     // Delete removes it.
     this.trays = (trays || [])
       .filter((t) => isFinite(t.x) && isFinite(t.y) && t.w > 0 && t.h > 0)
@@ -1320,6 +1358,7 @@ export class Engine {
   setLayout(layout: SplitLayout) {
     if (layout === this.layout) return
     this.camAnim = null
+    if (this.focus) this.focus.on = false
     this.usePane(0)
     this.cams[0] = this.cam
     for (let k = 1; k < this.panes.length; k++) {
@@ -1570,12 +1609,79 @@ export class Engine {
   // Frames box b in the first pane (the only one without split screen).
   flyTo(b: Box, fill = 0.85) {
     this.usePane(0)
+    // Going elsewhere on the table leaves focus mode, without going back first.
+    if (this.focusHere()) this.focus!.on = false
     this.frame(b, fill)
   }
 
-  // C: frames everything on the table: pieces, trays, images and notes.
+  // C: frames everything on the table: pieces, trays, images and notes. In focus mode, the tray.
   fit(animate = true) {
+    const f = this.focusHere()
+    const t = f && !this.done && this.trays.find((x) => x.id === f.id)
+    if (t) return this.showTray(t)
     this.frame(this.everything(), 0.82, animate)
+  }
+
+  // The camera that shows a tray as large as fits, clear of the toolbars.
+  trayCam(t: Tray): Cam {
+    const top = this.oy ? 24 : 80
+    const bottom = this.vw <= 640 ? 84 : 28
+    const z = Math.min(this.zmax, Math.max(this.zmin, Math.min((this.vw - 56) / t.w, (this.vh - top - bottom) / t.h)))
+    return { x: t.x + t.w / 2, y: t.y + t.h / 2 - (top - bottom) / 2 / z, z }
+  }
+
+  // Moves the active pane to a tray.
+  showTray(t: Tray) {
+    this.camAnim = { from: { ...this.cam }, to: this.trayCam(t), t0: performance.now(), ms: 450, pane: this.pane }
+    this.invalidate()
+  }
+
+  // A number key with nothing selected: goes to the tray with that number, if there is one. In focus
+  // mode, the focus moves to it.
+  goToTray(num: number) {
+    const t = this.trays.find((x) => x.num === num)
+    if (!t) return false
+    if (this.focusHere()) this.focusTray(t.id)
+    else this.showTray(t)
+    return true
+  }
+
+  // Focus mode, if it's on in the active pane.
+  focusHere() {
+    const f = this.focus
+    return f?.on && f.pane === this.pane ? f : null
+  }
+
+  // Focus mode, just for this player: the tray (its id) fills the active pane and everything else in it
+  // is dimmed and left alone. Null leaves it, going back to where the camera was before.
+  focusTray(id: string | null) {
+    const f = this.focus?.on ? this.focus : null
+    const t = id === null ? undefined : this.trays.find((x) => x.id === id)
+    if (!t) {
+      if (!f) return
+      f.on = false
+      const from = f.pane === this.pane ? this.cam : this.cams[f.pane]
+      if (from) this.camAnim = { from: { ...from }, to: f.back, t0: performance.now(), ms: 450, pane: f.pane }
+      return this.invalidate()
+    }
+    // Only one pane at a time.
+    if (f && f.pane !== this.pane) this.cams[f.pane] = f.back
+    const same = f?.pane === this.pane
+    const cam = this.camAnim?.pane === this.pane ? this.camAnim.to : this.cam
+    this.focus = { id: t.id, pane: this.pane, back: same ? f!.back : { ...cam }, on: true, value: same ? f!.value : 0 }
+    // Only what's in it stays selected.
+    this.selectRef(null)
+    this.selectTray(null)
+    const inside = new Set(t.pieces)
+    const keep = new Set([...this.sel].filter((i) => inside.has(i)))
+    if (this.selCount !== keep.size) this.setSelection(keep)
+    // Over any other tray in the way.
+    this.trays = this.trays.filter((x) => x !== t).concat(t)
+    this.showTray(t)
+  }
+
+  toggleFocus(id: string) {
+    this.focusTray(this.focusHere()?.id === id ? null : id)
   }
 
   // Arriving from the jigsaws page: zooms in a little, to everything on the table, centred.
@@ -1719,7 +1825,8 @@ export class Engine {
 
   // The selected pieces that nobody else is holding right now. A selected tray counts as selecting
   // its pieces (without outlining them), so space and G work on them too. With loose, groups that
-  // are in a tray are left out, so turning or sorting a selection leaves the trays as they are.
+  // are in a tray are left out, so sorting a selection leaves the trays as they are, unless all of it is
+  // in one tray that doesn't sort itself.
   freeSelection(loose = false): number[] {
     if (this.done) return []
     const now = performance.now()
@@ -1729,9 +1836,18 @@ export class Engine {
     }
     const ids = [...this.withGroups(this.sel)].filter((i) => !(this.held.get(i)! > now))
     if (!loose || !this.trays.some((t) => t.pieces.length)) return ids
+    const t = this.trayWithAll(ids)
+    if (t && !t.auto) return ids
     const inTray = new Set(this.trays.flatMap((t) => t.pieces))
     const skip = new Set(ids.filter((i) => inTray.has(i)).map((i) => this.g[i]))
     return ids.filter((i) => !skip.has(this.g[i]))
+  }
+
+  // The tray all of these pieces are in, if they're all in the same one.
+  trayWithAll(ids: Iterable<number>) {
+    const at = new Set<string | null>()
+    for (const i of ids) at.add(this.tray[i])
+    return at.size === 1 ? this.trays.find((t) => at.has(t.id)) : undefined
   }
 
   // Ends any movement animation on these pieces, so they sit where they are headed.
@@ -1779,8 +1895,24 @@ export class Engine {
     return this.sel.size + this.selRefs.size + this.selNotes.size
   }
 
-  // Everything except the pieces lying in trays.
+  // The tray being worked in, for Ctrl+A: the one in focus or selected, the one the selection is in, or
+  // the one under the pointer.
+  trayHere(): Tray | undefined {
+    const f = this.focusHere()
+    if (f) return this.trays.find((t) => t.id === f.id)
+    if (this.traySel) return this.trays.find((t) => t.id === this.traySel)
+    if (this.sel.size) return this.trayWithAll(this.sel)
+    return this.pointerAt ? this.trayHit(...this.pointerAt)?.tray : undefined
+  }
+
+  // Everything in the tray being worked in, or on the table, except the pieces lying in trays.
   selectAll() {
+    const t = this.trayHere()
+    if (t && (t.pieces.length || this.focusHere())) {
+      this.selectRef(null)
+      this.selectTray(null)
+      return this.setSelection(new Set(t.pieces))
+    }
     const inTray = new Set(this.trays.flatMap((t) => t.pieces))
     const pieces = new Set(Array.from({ length: this.n }, (_, i) => i).filter((i) => !inTray.has(i)))
     const refs = new Set(this.refs.map((r) => r.id))
@@ -1921,28 +2053,28 @@ export class Engine {
 
   // What a point on the screen is over: an image (rh, or its resize handle), a tray (th) or a piece (i).
   // From the top: pieces in a tray, trays, the pieces lying on the table, images.
-  pick(sx: number, sy: number) {
+  pick(sx: number, sy: number, touch = false): { rh: RefHit | null; th: TrayHit | null; i: number } {
+    const th = this.trayHit(sx, sy, touch)
+    // In focus mode, there is only the tray.
+    if (!th && this.focusHere()) return { rh: null, th: null, i: -1 }
     let rh = this.refHit(sx, sy)
-    const th = this.trayHit(sx, sy)
     if (rh && rh.mode === 'move' && th) rh = null
-    const i = rh && rh.mode !== 'move' ? -1 : this.pieceAt(...this.toWorld(sx, sy), th)
-    return { rh, th: rh ? null : th, i }
+    if (rh && rh.mode !== 'move') return { rh, th: null, i: -1 }
+    // A tray lies over the pieces on the table, so inside one, only the pieces in it count. Just outside
+    // it, a piece on the table comes before its border.
+    const i = this.hit(...this.toWorld(sx, sy), th && !th.out ? th.tray.id : null)
+    return { rh, th: rh || (th?.out && i >= 0) ? null : th, i }
   }
 
-  // The piece to act on at a point: a tray lies over the pieces on the table, so under one, only the
-  // pieces in that tray count.
-  pieceAt(wx: number, wy: number, th: TrayHit | null) {
-    const i = this.hit(wx, wy)
-    return i >= 0 && th && !th.tray.pieces.includes(i) ? -1 : i
-  }
-
-  hit(wx: number, wy: number) {
+  // The topmost piece at a point on the table, of those in tray if given.
+  hit(wx: number, wy: number, tray: string | null = null) {
     const R = this.radius
     for (let k = this.order.length - 1; k >= 0; k--) {
       const i = this.order[k]
       const dx = wx - this.x[i]
       const dy = wy - this.y[i]
       if (dx > R || dx < -R || dy > R || dy < -R) continue
+      if (tray !== null && this.tray[i] !== tray) continue
       const [rx, ly] = rot(dx, dy, -this.r[i])
       const path = (this.paths[i] ??= outlinePath(this.geo.pieces[i].outline))
       if (this.hitCtx.isPointInPath(path, rx, ly)) return i
@@ -1983,7 +2115,7 @@ export class Engine {
       this.refDrag = null
       this.refShift = null
       this.refFade = null
-      this.trayShift = null
+      this.endTraySize()
       this.endTrim()
       this.pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }
       this.invalidate()
@@ -2036,24 +2168,29 @@ export class Engine {
     if (e.button !== 0) return
 
     const [wx, wy] = this.toWorld(sx, sy)
-    const picked = this.pick(sx, sy)
+    const picked = this.pick(sx, sy, e.pointerType === 'touch')
     // Without a hover (touch), pressing a tray or image shows its buttons.
     this.setHovered(this.hoverKey(picked))
     const { rh, th } = picked
     const i = this.done ? -1 : picked.i
+    // In focus mode, a press outside the tray moves the view, and a click leaves.
+    if (!th && this.focusHere()) {
+      this.startPan(e.pointerId, sx, sy)
+      this.pan!.tap = { run: () => this.focusTray(null), sx, sy }
+      return
+    }
+    // A double click on a tray, though not on a piece in it, goes into focus mode, or out of it.
+    if (th && i < 0 && !e.shiftKey && !e.altKey && this.doublePress(th.tray.id, sx, sy)) return this.toggleFocus(th.tray.id)
+    // Alt drag anywhere in a tray, also on a piece in it, moves the tray.
+    if (th && e.altKey) {
+      e.preventDefault()
+      return this.startTrayDrag(th.tray, e.pointerId, sx, sy, wx, wy)
+    }
     // On touch, only what is selected moves: a press on anything else pans the table, and a tap
     // selects it, so panning over a busy table never drags things about by mistake.
     if (e.pointerType === 'touch' && !e.shiftKey) {
       const tap = this.touchTap(i, rh, th)
       if (tap) return this.touchPan(e, tap)
-    }
-    // Shift drag on a tray moves the tray, even from a piece in it, once the pointer moves; a shift
-    // click on a piece in it still adds it to the selection or takes it out.
-    if (th && e.shiftKey) {
-      if (i < 0) return this.startTrayDrag(th, e.pointerId, sx, sy, wx, wy)
-      if (this.guard && !this.guard()) return
-      this.trayShift = { th, i, pointer: e.pointerId, sx0: sx, sy0: sy, wx, wy }
-      return
     }
     if (i >= 0) {
       if (this.held.get(i)! > performance.now()) return
@@ -2095,11 +2232,12 @@ export class Engine {
       return this.grabSelection(e)
     }
     if (rh) return this.startRefDrag(rh, e.pointerId, wx, wy)
-    if (th) return this.startTrayDrag(th, e.pointerId, sx, sy, wx, wy)
+    if (th?.part === 'corner') return this.startTraySize(th, e.pointerId, wx, wy)
+    if (th?.part === 'edge') return this.startTrayDrag(th.tray, e.pointerId, sx, sy, wx, wy)
     this.selectTray(null)
     if (e.pointerType === 'touch') return this.startPan(e.pointerId, sx, sy)
 
-    // Left drag on the empty table draws a selection box; shift adds to the selection.
+    // Left drag on the empty table, or a tray's floor, draws a selection box; shift adds to the selection.
     this.selectRef(null)
     const keep = e.shiftKey
     this.marquee = {
@@ -2114,12 +2252,13 @@ export class Engine {
       base: keep ? new Set(this.sel) : new Set(),
       baseRefs: keep ? new Set(this.selRefs) : new Set(),
       baseNotes: keep ? new Set(this.selNotes) : new Set(),
+      tray: th?.tray.id ?? null,
     }
     if (!keep && this.selCount) this.setSelection(new Set())
   }
 
-  // What a touch tap on a piece (i), image (rh) or tray (th) that isn't selected does: selects it, and
-  // only it. On the empty table it clears the selection. Null when it is selected, so it moves.
+  // What a touch tap on a piece (i), image (rh) or tray's border (th) that isn't selected does: selects
+  // it, and only it. On the empty table, or a tray's floor, it clears the selection. Null when it is selected, so it moves.
   touchTap(i: number, rh: RefHit | null, th: TrayHit | null): (() => void) | null {
     const guarded = (f: () => void) => () => (!this.guard || this.guard()) && f()
     if (i >= 0) {
@@ -2139,7 +2278,7 @@ export class Engine {
         if (this.refs.includes(rh.ref)) this.selectRef(rh.ref.id)
       })
     }
-    if (th) {
+    if (th && th.part !== 'floor') {
       if (this.traySel === th.tray.id) return null
       return guarded(() => this.trays.includes(th.tray) && this.selectOnly('tray', th.tray.id))
     }
@@ -2217,13 +2356,6 @@ export class Engine {
     // pointer that is already down arrives as a move with e.button set, not as a pointerdown.
     if (this.drag && e.pointerId === this.drag.pointer && e.button === 2 && e.buttons & 2) this.spin(1, e.shiftKey)
 
-    // A shift press on a piece in a tray that starts moving picks up the tray, from where the press was.
-    const ts = this.trayShift
-    if (ts && e.pointerId === ts.pointer) {
-      if (Math.hypot(sx - ts.sx0, sy - ts.sy0) <= CLICK_PX) return
-      this.trayShift = null
-      if (this.trays.includes(ts.th.tray)) this.startTrayDrag(ts.th, ts.pointer, ts.sx0, ts.sy0, ts.wx, ts.wy)
-    }
     const c = this.carry
     if (c && e.pointerId === c.pointer) {
       if (!c.moved && Math.hypot(sx - c.sx0, sy - c.sy0) > CLICK_PX) {
@@ -2326,12 +2458,14 @@ export class Engine {
         d.oy = d.ref.y + (d.sy * h) / 2 - py
       }
     }
+    if (this.traySize && e.pointerId === this.traySize.pointer) return this.moveTraySize(...this.toWorld(sx, sy))
     if (this.refDrag && e.pointerId === this.refDrag.pointer) {
       this.moveRef(...(this.refDrag.mode === 'move' ? this.fingerAt(e.pointerId, sx, sy) : this.toWorld(sx, sy)))
       return
     }
     if (e.pointerType === 'mouse' && !e.buttons) {
       this.shift = e.shiftKey
+      this.alt = e.altKey
       this.hover(sx, sy)
     }
   }
@@ -2348,11 +2482,7 @@ export class Engine {
       if (d.piece !== undefined && (!d.moved || !this.sel.size)) this.setSelection(new Set(this.members(this.g[d.piece])))
     }
     if (this.carry && e.pointerId === this.carry.pointer) this.endCarry()
-    if (this.trayShift && e.pointerId === this.trayShift.pointer) {
-      const { i } = this.trayShift
-      this.trayShift = null
-      this.toggleGroup(i)
-    }
+    if (this.traySize && e.pointerId === this.traySize.pointer) this.endTraySize()
     if (this.pan && e.pointerId === this.pan.pointer) {
       const { menu: m, tap } = this.pan
       this.pan = null
@@ -2405,24 +2535,42 @@ export class Engine {
     return this.toWorld(sx, sy - TOUCH_LIFT * f.value)
   }
 
-  // Selects every group with a piece centre inside the box. Also called when the camera moves.
+  // The selection box on the screen, [x0, y0, x1, y1]. Started in a tray, it stays inside it.
+  marqueeBox(m: Marquee): Rect4 {
+    const box: Rect4 = [Math.min(m.sx0, m.sx), Math.min(m.sy0, m.sy), Math.max(m.sx0, m.sx), Math.max(m.sy0, m.sy)]
+    const t = m.tray && this.trays.find((x) => x.id === m.tray)
+    if (!t) return box
+    const [x0, y0] = this.toScreen(t.x, t.y)
+    const [x1, y1] = this.toScreen(t.x + t.w, t.y + t.h)
+    const cx = (v: number) => Math.min(x1, Math.max(x0, v))
+    const cy = (v: number) => Math.min(y1, Math.max(y0, v))
+    return [cx(box[0]), cy(box[1]), cx(box[2]), cy(box[3])]
+  }
+
+  // Selects every group with a piece centre inside the box: started in a tray, of the pieces in it, and
+  // otherwise of those in no tray. Also called when the camera moves.
   updateMarquee() {
     const m = this.marquee!
     ;[m.sx0, m.sy0] = this.toScreen(m.wx0, m.wy0)
-    const [ax, ay] = this.toWorld(Math.min(m.sx0, m.sx), Math.min(m.sy0, m.sy))
-    const [bx, by] = this.toWorld(Math.max(m.sx0, m.sx), Math.max(m.sy0, m.sy))
+    const [bx0, by0, bx1, by1] = this.marqueeBox(m)
+    const [ax, ay] = this.toWorld(bx0, by0)
+    const [bx, by] = this.toWorld(bx1, by1)
+    const trays = new Set(this.trays.map((t) => t.id))
     const hit: number[] = []
     for (let i = 0; i < this.n; i++) {
       const x = this.x[i]
       const y = this.y[i]
-      if (x >= ax && x <= bx && y >= ay && y <= by) hit.push(i)
+      if (x < ax || x > bx || y < ay || y > by) continue
+      const t = this.tray[i]
+      if ((t !== null && trays.has(t) ? t : null) === m.tray) hit.push(i)
     }
     const next = this.withGroups(hit)
     for (const i of m.base) next.add(i)
     // Images and notes count when their centre is inside the box, like pieces.
     const inside = (x: number, y: number) => x >= ax && x <= bx && y >= ay && y <= by
     const refs = new Set(m.baseRefs)
-    for (const r of this.refs) if (inside(r.x, r.y)) refs.add(r.id)
+    // Trays cover the images.
+    if (!m.tray) for (const r of this.refs) if (inside(r.x, r.y)) refs.add(r.id)
     const notes = new Set(m.baseNotes)
     for (const n of this.notes?.get() || []) if (inside(n.x + n.w / 2, n.y + n.h / 2)) notes.add(n.id)
     // Most moves change nothing but the box itself, which is cheap to draw.
@@ -2461,7 +2609,7 @@ export class Engine {
     }
   }
 
-  // Escape, with nothing open over the table: stops trimming, or clears the selection. Returns
+  // Escape, with nothing open over the table: stops trimming, clears the selection or leaves focus mode. Returns
   // whether it was for the table (it is while pieces are held, though it does nothing then).
   escape() {
     if (this.trim) {
@@ -2469,7 +2617,11 @@ export class Engine {
       return true
     }
     if (this.drag) return true
-    if (!this.selCount && !this.refSel && !this.traySel && !this.selRefs.size && !this.selNotes.size) return false
+    if (!this.selCount && !this.refSel && !this.traySel && !this.selRefs.size && !this.selNotes.size) {
+      if (!this.focus?.on) return false
+      this.focusTray(null)
+      return true
+    }
     if (this.selCount) this.setSelection(new Set())
     this.selectRef(null)
     this.selectTray(null)
@@ -2487,13 +2639,13 @@ export class Engine {
     const target = e.target as Element | null
     if (e.key === ' ' && target?.closest?.('button, [role="menuitem"]')) return
     if (target?.closest?.('[role="menu"]') && e.key.startsWith('Arrow')) return
-    if ((e.key === 'Delete' || e.key === 'Backspace') && !this.refDrag && !this.drag && !this.carry) {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !this.refDrag && !this.drag && !this.carry && !this.traySize) {
       if (!this.refSel && !this.traySel && !this.selRefs.size && !this.selNotes.size) return
       e.preventDefault()
       return this.removeSelected()
     }
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
-    // Cmd/Ctrl+A selects everything on the table, rather than the page's text.
+    // Cmd/Ctrl+A selects everything on the table or in the tray, rather than the page's text.
     if ((e.metaKey || e.ctrlKey) && !e.altKey && key === 'a' && !this.drag) {
       e.preventDefault()
       return this.selectAll()
@@ -2519,10 +2671,12 @@ export class Engine {
       if (e.repeat) return
       return key === ' ' ? this.spin(1, e.shiftKey) : this.gather(e.shiftKey)
     }
-    // A number with pieces selected sends them to the tray with that number.
-    if (/^[1-9]$/.test(key) && this.sel.size) {
-      e.preventDefault()
-      if (!e.repeat) this.sendToTray(+key)
+    // A number with pieces selected sends them to the tray with that number; otherwise it goes there.
+    if (/^[1-9]$/.test(key)) {
+      if (this.sel.size) {
+        e.preventDefault()
+        if (!e.repeat) this.sendToTray(+key)
+      } else if (!e.repeat && this.goToTray(+key)) e.preventDefault()
       return
     }
     // R with a tray selected opens its menu with the name ready to type over.
@@ -2561,8 +2715,11 @@ export class Engine {
       return this.showTip(null)
     }
     let { rh, th, i } = this.pick(sx, sy)
-    // With shift, a press on a tray takes the tray, not the piece under the pointer.
-    if (this.shift && th) i = -1
+    // With alt, a press in a tray takes the tray.
+    if (this.alt && th) {
+      th = { tray: th.tray, part: 'edge' }
+      i = -1
+    }
     // The buttons stand out over the edge, so a tray or image stays hovered while over them.
     const b = this.trayButtonAt(sx, sy)
     const rb = !b && this.refButtonAt(sx, sy)
@@ -2571,7 +2728,7 @@ export class Engine {
       this.canvas.style.cursor = 'pointer'
       this.setHighlight(null)
       if (b.kind === 'menu') return this.showTip(null)
-      const text = b.tray.auto ? 'Auto sort is on: pieces put in this tray sort themselves' : 'Auto sort: sort the pieces put in this tray'
+      const text = b.tray.auto ? 'Auto sort is on: pieces put in this workspace sort themselves' : 'Auto sort: sort the pieces put in this workspace'
       return this.showTip({ text, sx, sy })
     }
     if (rb) {
@@ -2613,7 +2770,8 @@ export class Engine {
   // An open hand over anything that can be dragged, like on notes; it closes while dragging.
   cursorFor(i: number, rh: RefHit | null | undefined, th: TrayHit | null | undefined) {
     if (rh?.mode === 'resize') return rh.cx === rh.cy ? 'nwse-resize' : 'nesw-resize'
-    return i >= 0 || th || rh ? 'grab' : ''
+    if (i < 0 && th?.part === 'corner') return th.cx === th.cy ? 'nwse-resize' : 'nesw-resize'
+    return i >= 0 || rh || (th && th.part !== 'floor') ? 'grab' : ''
   }
 
   setHighlight(hl: Highlight | null) {
@@ -2864,8 +3022,9 @@ export class Engine {
       }
       turned.push({ ids: m, cx: r2(cx), cy: r2(cy), d: dir })
     }
-    // Pieces in a tray turn where they lie and don't snap to anything.
-    const inTray = new Set(this.trays.flatMap((t) => t.pieces))
+    // Pieces in a tray that sorts itself, or turned with their tray, turn where they lie and don't snap
+    // to anything.
+    const inTray = new Set(this.trays.flatMap((t) => (t.auto || !this.sel.size ? t.pieces : [])))
     const changed = this.snapModules(mods.filter((m) => !m.some((i) => inTray.has(i))))
     for (const i of ids) changed.add(i)
     this.fitTraysOf(ids)
@@ -2873,14 +3032,17 @@ export class Engine {
   }
 
   // Lays the selected modules out in a square grid, centred where the selection lies now, each near
-  // where it lies (see pack). With shuffle (shift), in random order instead.
-  sortSelection(shuffle = false, only: number[] | null = null) {
+  // where it lies (see pack). With shuffle (shift), in random order instead. With a tray given, or one
+  // selected on its own, everything in it, in its middle.
+  sortSelection(shuffle = false, tray: Tray | null = null) {
     if (this.guard && !this.guard()) return
-    const ids = only || this.freeSelection(true)
+    const whole = tray || (!this.sel.size && this.trays.find((t) => t.id === this.traySel)) || null
+    const ids = whole ? this.trayPieces(whole) : this.freeSelection(true)
     if (!ids.length) return
     this.settle(ids)
     const mods = this.modules(ids)
-    const all = this.bbox(ids, 0)
+    if (whole) this.landTray(whole)
+    const all = whole ? { x0: whole.x, y0: whole.y, x1: whole.x + whole.w, y1: whole.y + whole.h } : this.bbox(ids, 0)
     const cx = (all.x0 + all.x1) / 2
     const cy = (all.y0 + all.y1) / 2
     const boxes = mods.map((m) => this.bbox(m, packExtent(this.geo)))
@@ -3140,7 +3302,7 @@ export class Engine {
     if (t.num && this.trays.some((x) => x.num === t.num)) t.num = this.freeTrayNum()
     this.trays.push(t)
     this.syncTrays()
-    if (t.pieces.length) this.fitTray(t)
+    this.growTray(t)
     this.saveTray(t, false)
   }
 
@@ -3148,7 +3310,7 @@ export class Engine {
   // and notes someone else has changed since, or pieces they are holding now, stay as they are. An
   // entry with nothing left to restore is dropped, and the next one is tried.
   stepHistory(from: HistoryStep[], to: HistoryStep[], expect: 'a' | 'b', set: 'a' | 'b') {
-    if (this.drag || this.carry || this.refDrag || !from.length) return
+    if (this.drag || this.carry || this.refDrag || this.traySize || !from.length) return
     if (this.guard && !this.guard()) return
     const sh = this.sh
     const now = performance.now()
@@ -3319,7 +3481,8 @@ export class Engine {
     const [x, y] = this.toWorld(...this.pointerAt)
     // While dragging out a selection box, its corners go along (in world units).
     const m = this.marquee
-    const box = m && Math.abs(m.sx - m.sx0) + Math.abs(m.sy - m.sy0) > 2 ? [...this.toWorld(m.sx0, m.sy0), ...this.toWorld(m.sx, m.sy)].map(r2) : undefined
+    const b = m && Math.abs(m.sx - m.sx0) + Math.abs(m.sy - m.sy0) > 2 && this.marqueeBox(m)
+    const box = b ? [...this.toWorld(b[0], b[1]), ...this.toWorld(b[2], b[3])].map(r2) : undefined
     this.send({ type: 'cursor', x: r2(x), y: r2(y), name: this.userName || '', player: this.user || '', box })
   }
 
@@ -3395,10 +3558,6 @@ export class Engine {
     this.keepSway(d)
     this.commit(changed)
     for (const c of changes) this.autoSort(c)
-    // A tray whose last pieces were dragged out goes. It's the same step to undo, so undo brings it
-    // back with them.
-    const emptied = new Set(changes.flatMap((c) => c?.left || []).filter((t) => !t.pieces.length))
-    for (const t of emptied) this.removeTray(t.id)
   }
 
   // What's left of a spin when the carried pieces are let go (a quick press, turn and release, still
@@ -4584,7 +4743,7 @@ export class Engine {
   // Adds a tray in a random colour (one no other tray has, while there are some left). With pieces
   // selected, it's made around them, taking them out of any tray they were in. Otherwise it's empty,
   // centred on the world point at or the middle of the view.
-  addTray([x, y] = this.toWorld(this.vw / 2, this.vh / 2), auto = true) {
+  addTray([x, y] = this.toWorld(this.vw / 2, this.vh / 2), auto = false) {
     if (this.guard && !this.guard()) return
     const ids = this.sel.size ? this.freeSelection() : []
     // Keep an empty tray manageable even in a zoomed-in pane. Trays
@@ -4614,7 +4773,15 @@ export class Engine {
     this.trays.push(tray)
     const left = this.setTray(ids, tray.id)
     left.delete(tray)
-    if (ids.length) this.fitTray(tray)
+    if (ids.length) {
+      this.fitTray(tray)
+      // With some room around them to work in.
+      const room = auto ? 0 : this.geo.S * 1.5
+      tray.x -= room
+      tray.y -= room
+      tray.w += room * 2
+      tray.h += room * 2
+    }
     this.refitTrays(left)
     if (this.selCount) this.setSelection(new Set())
     this.selectRef(null)
@@ -4622,7 +4789,7 @@ export class Engine {
     this.saveTray(tray, false)
     // The pieces say which tray they're in now, after the tray itself.
     if (this.trayChanged.size) this.commit(new Set())
-    // Shift+T keeps the selection exactly as it lies.
+    // Without auto sort, the selection stays exactly as it lies.
     this.autoSort({ into: tray })
   }
 
@@ -4641,6 +4808,8 @@ export class Engine {
     if (remote) this.seen('tray', id, null)
     else this.trackObj('tray', id, null)
     const ids = gone ? gone.pieces.slice() : []
+    if (this.focus?.on && this.focus.id === id) this.focusTray(null)
+    if (this.traySize?.id === id) this.traySize = null
     this.notes?.trayGone(id, !remote)
     if (remote) for (const i of ids) this.tray[i] = null
     else this.setTray(ids, null)
@@ -4672,6 +4841,7 @@ export class Engine {
   // Whether this player has this image, note or tray in hand.
   holds(kind: ObjKind, id: string) {
     const c = this.carry
+    if (kind === 'tray' && this.traySize?.id === id) return true
     if (c && (kind === 'ref' ? c.refs : kind === 'note' ? c.notes : c.trays).some((p) => p.id === id)) return true
     return kind === 'ref' && this.refDrag?.ref.id === id
   }
@@ -4825,20 +4995,58 @@ export class Engine {
     this.trays = trays.map(({ pieces, ...t }) => ({ ...t, color: t.color || '', auto: !!t.auto, pieces: [] }))
     this.syncTrays()
     this.forgetAll('tray')
-    if (this.traySel && !this.trays.some((t) => t.id === this.traySel)) this.traySel = null
+    const has = (id: string) => this.trays.some((t) => t.id === id)
+    if (this.traySel && !has(this.traySel)) this.traySel = null
+    if (this.traySize && !has(this.traySize.id)) this.traySize = null
+    if (this.focus?.on && !has(this.focus.id)) this.focusTray(null)
     this.resetSeen('tray', this.trays)
     this.trackTrays()
     this.invalidate()
   }
 
-  // The topmost tray under a canvas point (pieces on it come first, see onDown).
-  trayHit(sx: number, sy: number): TrayHit | null {
-    const [wx, wy] = this.toWorld(sx, sy)
+  // The topmost tray under a canvas point, and what part of it (pieces on it come first, see onDown). In
+  // focus mode, only the tray in focus.
+  trayHit(sx: number, sy: number, touch = false): TrayHit | null {
+    const f = this.focusHere()
     for (let k = this.trays.length - 1; k >= 0; k--) {
       const t = this.trays[k]
-      if (wx >= t.x && wx <= t.x + t.w && wy >= t.y && wy <= t.y + t.h) return { tray: t }
+      const hit = f && f.id !== t.id ? null : this.trayPart(t, sx, sy, touch)
+      if (hit) return hit
     }
     return null
+  }
+
+  // What part of tray t a canvas point is on, if any. Its number and name count as its border, and so
+  // does the whole of one that's too small on the screen to work in.
+  trayPart(t: Tray, sx: number, sy: number, touch = false): TrayHit | null {
+    const grip = touch ? TRAY_GRIP.touch : TRAY_GRIP.mouse
+    const [x0, y0] = this.toScreen(t.x, t.y)
+    const [x1, y1] = this.toScreen(t.x + t.w, t.y + t.h)
+    const out = sx < x0 || sx > x1 || sy < y0 || sy > y1
+    const tag = this.trayTags?.get(t.id)
+    if (tag && sx >= tag[0] && sx <= tag[2] && sy >= tag[1] && sy <= tag[3]) return { tray: t, part: 'edge', out }
+    const o = grip.outer
+    if (sx < x0 - o || sx > x1 + o || sy < y0 - o || sy > y1 + o) return null
+    const size = Math.min(x1 - x0, y1 - y0)
+    if (size < 48) return { tray: t, part: 'edge', out }
+    const reach = Math.min(grip.corner, size / 3)
+    const side = (v: number, a: number, b: number) => (v < a + reach ? 0 : v > b - reach ? 1 : -1)
+    const cx = side(sx, x0, x1)
+    const cy = side(sy, y0, y1)
+    // The top right corner holds the menu button instead, like an image's.
+    if (cx >= 0 && cy >= 0 && !(cx && !cy)) return { tray: t, part: 'corner', cx, cy, out }
+    const inner = Math.min(grip.inner, size / 6)
+    const edge = sx < x0 + inner || sx > x1 - inner || sy < y0 + inner || sy > y1 - inner
+    return { tray: t, part: edge ? 'edge' : 'floor', out }
+  }
+
+  // Whether a press on a tray is the second of a double click.
+  doublePress(id: string, sx: number, sy: number) {
+    const p = this.trayPress
+    const t = performance.now()
+    const second = p?.id === id && t - p.t < DOUBLE_MS && Math.hypot(sx - p.sx, sy - p.sy) < CLICK_PX * 2
+    this.trayPress = second ? null : { id, sx, sy, t }
+    return second
   }
 
   // The pieces to carry with a tray: its own, with the rest of their groups, less any that someone
@@ -4865,17 +5073,15 @@ export class Engine {
     return this.radius + this.geo.S * 0.25
   }
 
-  // Fits a tray around its pieces, with a margin. An empty tray keeps
-  // its top left corner and shrinks to the size of a new one.
-  fitTray(t: Tray) {
-    const S = this.geo.S
-    if (!t.pieces.length) {
-      t.w = S * TRAY_W
-      t.h = S * TRAY_H
-      return
-    }
-    // Pieces someone is carrying, here or elsewhere, are left out: they stay in the tray until let go,
-    // but wherever they are held over isn't part of it. With all of them carried, the box stays put.
+  // The least margin: a piece this close to a tray's edge doesn't stick out of it.
+  get trayEdge() {
+    return Math.max(this.geo.w, this.geo.h) / 2 + this.geo.pad + this.geo.S * 0.08
+  }
+
+  // The box around a tray's pieces, with a margin, or null without any. Pieces someone is carrying, here
+  // or elsewhere, are left out: they stay in the tray until let go, but wherever they are held over isn't
+  // part of it.
+  trayContent(t: Tray, pad: number): Box | null {
     const carried = new Set(this.drag?.ids)
     for (const d of this.remote.values()) for (const i of d.ids) carried.add(i)
     let x0 = Infinity
@@ -4890,18 +5096,56 @@ export class Engine {
       x1 = Math.max(x1, x)
       y1 = Math.max(y1, y)
     }
-    if (x0 === Infinity) return
-    const pad = this.trayPad
-    t.x = x0 - pad
-    t.y = y0 - pad
-    t.w = x1 - x0 + pad * 2
-    t.h = y1 - y0 + pad * 2
+    return x0 === Infinity ? null : { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad }
+  }
+
+  // A tray another player moved, still easing to its new place, is there at once.
+  landTray(t: Tray) {
+    const key = objKey('tray', t.id)
+    const g = this.glides.get(key)
+    if (!g) return
+    ;[t.x, t.y, t.w, t.h] = g.to
+    this.glides.delete(key)
+  }
+
+  // Fits a tray around its pieces. An empty tray keeps its top left corner and goes back to the size of
+  // a new one.
+  fitTray(t: Tray) {
+    this.landTray(t)
+    const b = this.trayContent(t, this.trayPad)
+    if (b) Object.assign(t, { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 })
+    else if (!t.pieces.length) {
+      t.w = this.geo.S * TRAY_W
+      t.h = this.geo.S * TRAY_H
+    }
+  }
+
+  // Makes a tray big enough for the pieces in it; it never gets smaller. Returns whether it grew.
+  growTray(t: Tray) {
+    const b = this.trayContent(t, this.trayEdge)
+    if (!b) return false
+    this.landTray(t)
+    const x0 = Math.min(t.x, b.x0)
+    const y0 = Math.min(t.y, b.y0)
+    const x1 = Math.max(t.x + t.w, b.x1)
+    const y1 = Math.max(t.y + t.h, b.y1)
+    if (x1 - x0 - t.w < 0.01 && y1 - y0 - t.h < 0.01) return false
+    Object.assign(t, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    return true
+  }
+
+  // Fit to pieces, in a tray's menu.
+  shrinkTray(id: string) {
+    const t = this.trays.find((x) => x.id === id)
+    if (!t || (this.guard && !this.guard())) return
+    this.fitTray(t)
+    this.saveTray(t, false)
+    this.invalidate()
   }
 
   // After this player dropped pieces (ids) with the pointer at (wx, wy): everything carried goes in
   // the tray given (null: none), or else the tray under the pointer, and comes out of its tray when
-  // let go of anywhere else. Every tray that gained or lost pieces, or had them moved, fits itself
-  // around them again.
+  // let go of anywhere else. Every tray that gained pieces, or had them moved, grows if they stick out.
   placeInTrays(ids: Iterable<number>, wx: number, wy: number, into?: Tray | null): TrayChange | undefined {
     if (!this.trays.length) return
     for (let k = this.trays.length - 1; k >= 0 && into === undefined; k--) {
@@ -4920,7 +5164,7 @@ export class Engine {
   autoSort(change?: TrayChange) {
     if (!change) return
     const list = change.into || change.left ? [change.into, ...(change.left || [])] : [change as Tray]
-    for (const t of list) if (t?.auto && t.pieces.length) this.sortSelection(false, this.trayPieces(t))
+    for (const t of list) if (t?.auto && t.pieces.length) this.sortSelection(false, t)
   }
 
   // Turns a tray's own sorting on or off, for everyone. Turning it on sorts what is in it now.
@@ -4935,13 +5179,17 @@ export class Engine {
   }
 
   // The screen rectangles, [x0, y0, x1, y1], of a tray's buttons along its top edge, standing out over
-  // it a little like a note's: its menu on the top right corner and its auto sort switch beside it.
+  // it a little like a note's: its menu on the top right corner and its auto sort switch beside it. While
+  // that corner is out of view, they stay in view over the tray.
   trayButtons(t: Tray): { menu: Rect4; auto: Rect4; tag: number } {
     const tag = this.trayTag()
-    const gap = tag * 0.3
-    const menu = cornerButton(...this.toScreen(t.x + t.w, t.y), tag)
-    const x0 = menu[0] - gap * 0.6
-    return { menu, auto: [x0 - tag, menu[1], x0, menu[3]], tag }
+    const step = tag * 1.18
+    const [x0, y0] = this.toScreen(t.x, t.y)
+    const [x1, y1] = this.toScreen(t.x + t.w, t.y + t.h)
+    const x = Math.max(Math.min(x1, this.vw - 12 - tag * BTN_OUT), Math.min(x1, x0 + tag + step))
+    const y = Math.min(Math.max(y0, (this.oy ? 12 : 70) + tag * BTN_OUT), Math.max(y0, y1 - tag))
+    const menu = cornerButton(x, y, tag)
+    return { menu, auto: [menu[0] - step, menu[1], menu[2] - step, menu[3]], tag }
   }
 
   // Whether a tray is big enough on the screen to hold its number and buttons along its top edge.
@@ -4992,7 +5240,8 @@ export class Engine {
     const moved = this.withGroups(ids)
     const rest = t.pieces.filter((i) => !moved.has(i))
     let spots: Vec2[]
-    if (rest.length) spots = this.appendSpots(rest, boxes)
+    this.landTray(t)
+    if (rest.length) spots = this.appendSpots(rest, boxes, t)
     else {
       // The grid's extent around its middle, put in the middle of the tray.
       spots = pack(boxes, this.geo.S)
@@ -5036,15 +5285,15 @@ export class Engine {
 
   // Where boxes (of modules, in the order they lie) go when put after the pieces in rest: on along
   // the bottom row of rest, left to right, then in new rows under it, like lines of text. The rows
-  // are as wide as rest, or as a square grid of everything if that's wider. Returns each box's centre.
-  appendSpots(rest: number[], boxes: Box[]) {
+  // are as wide as the tray, or as a square grid of everything if that's wider. Returns each box's centre.
+  appendSpots(rest: number[], boxes: Box[], tray: Tray) {
     const S = this.geo.S
     const gap = S * 0.12
     const have = this.modules(rest).map((m) => this.bbox(m, packExtent(this.geo)))
     const all = have.concat(boxes)
     const left = Math.min(...have.map((b) => b.x0))
     const avg = all.reduce((a, b) => a + b.x1 - b.x0 + gap, 0) / all.length
-    const right = Math.max(...have.map((b) => b.x1), left + Math.ceil(Math.sqrt(all.length)) * avg - gap)
+    const right = Math.max(...have.map((b) => b.x1), tray.x + tray.w - gap * 2, left + Math.ceil(Math.sqrt(all.length)) * avg - gap)
     // The bottom row: what lies within half a piece of the lowest middle.
     const mid = (b: Box) => (b.y0 + b.y1) / 2
     const low = Math.max(...have.map(mid))
@@ -5077,24 +5326,71 @@ export class Engine {
     return out
   }
 
-  // After pieces were turned or sorted: the trays they're in fit themselves around them again.
+  // After pieces were turned or sorted: the trays they're in grow if they stick out.
   fitTraysOf(ids: Iterable<number>) {
     const set: Set<number> = ids instanceof Set ? ids : new Set(ids)
     this.refitTrays(this.trays.filter((t) => t.pieces.some((i) => set.has(i))))
   }
 
   refitTrays(trays: Iterable<Tray> & { size?: number; length?: number }) {
-    for (const t of trays) {
-      this.fitTray(t)
-      this.saveTray(t, false)
-    }
+    for (const t of trays) if (this.growTray(t)) this.saveTray(t, false)
     if (trays.size || trays.length) this.invalidate()
   }
 
-  // A press on a tray: moves it, carrying the pieces in it along. The pieces are only
-  // picked up once the pointer moves, so a click just selects the tray.
-  startTrayDrag(th: TrayHit, pointer: number, sx: number, sy: number, wx: number, wy: number) {
+  // A press on a tray's corner: resizes it, keeping the opposite corner in place.
+  startTraySize(th: TrayHit, pointer: number, wx: number, wy: number) {
     const t = th.tray
+    if (this.guard && !this.guard()) return
+    if (this.selCount) this.setSelection(new Set())
+    this.selectRef(null)
+    this.selectTray(t.id)
+    this.landTray(t)
+    this.trays = this.trays.filter((x) => x !== t).concat(t)
+    const cx = th.cx || 0
+    const cy = th.cy || 0
+    this.traySize = { id: t.id, pointer, cx, cy, dx: t.x + t.w * cx - wx, dy: t.y + t.h * cy - wy, moved: false }
+    const cursor = this.cursorFor(-1, null, th)
+    this.hold()
+    this.canvas.style.cursor = cursor
+    this.invalidate()
+  }
+
+  // Never smaller than what's in it, or than a couple of pieces.
+  moveTraySize(wx: number, wy: number) {
+    const d = this.traySize!
+    const t = this.trays.find((x) => x.id === d.id)
+    if (!t) return
+    d.moved = true
+    const min = this.geo.S * 2
+    const b = this.trayContent(t, this.trayEdge)
+    // One side of it, from a to b, with the pieces in it from lo to hi: the end being dragged goes to v.
+    const size = (a: number, b: number, end: number, v: number, lo = Infinity, hi = -Infinity): Vec2 =>
+      end ? [a, Math.max(v, a + min, hi)] : [Math.min(v, b - min, lo), b]
+    const [x0, x1] = size(t.x, t.x + t.w, d.cx, wx + d.dx, b?.x0, b?.x1)
+    const [y0, y1] = size(t.y, t.y + t.h, d.cy, wy + d.dy, b?.y0, b?.y1)
+    Object.assign(t, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    this.out.tray.call()
+    this.invalidateView()
+  }
+
+  sendTrayLive() {
+    const t = this.trays.find((x) => x.id === this.traySize?.id)
+    if (t) this.saveTray(t, true)
+  }
+
+  endTraySize() {
+    const d = this.traySize
+    if (!d) return
+    this.traySize = null
+    this.out.tray.cancel()
+    const t = this.trays.find((x) => x.id === d.id)
+    if (t && d.moved) this.saveTray(t, false)
+    this.invalidate()
+  }
+
+  // A press on a tray's border, or with alt anywhere in it: moves it, carrying the pieces in it along.
+  // The pieces are only picked up once the pointer moves, so a click just selects the tray.
+  startTrayDrag(t: Tray, pointer: number, sx: number, sy: number, wx: number, wy: number) {
     if (this.guard && !this.guard()) return
     if (this.selCount) this.setSelection(new Set())
     this.selectRef(null)
@@ -5172,7 +5468,7 @@ export class Engine {
   // Which way the table moves while something is held near the edge of the view: -1, 0 or 1 on each
   // axis. Only once it has been moved, so pressing on something near the edge doesn't move the table.
   edgeDir() {
-    const held = this.drag || this.carry || this.refDrag
+    const held = this.drag || this.carry || this.refDrag || this.traySize
     if (!held?.moved) return [0, 0]
     const p = this.drag ? [this.drag.sx, this.drag.sy] : this.pointers.get(held.pointer)
     if (!p) return [0, 0]
@@ -5199,6 +5495,9 @@ export class Engine {
     const d = this.refDrag
     const p = d?.moved && this.pointers.get(d.pointer)
     if (p) this.moveRef(...this.toWorld(...p))
+    const ts = this.traySize
+    const tp = ts?.moved && this.pointers.get(ts.pointer)
+    if (tp) this.moveTraySize(...this.toWorld(...tp))
     if (this.marquee) this.updateMarquee()
   }
 
@@ -5394,7 +5693,13 @@ export class Engine {
     this.liftHeld()
     if (this.stepObjs(dt)) again = true
 
-    if (this.recentJoins && this.recentJoins.until <= now) this.recentJoins = undefined
+    // Frames stop while the page is hidden, and so does this.
+    const rj = this.recentJoins
+    if (rj) {
+      rj.age += dt
+      rj.left -= dt
+      if (rj.left <= 0) this.recentJoins = undefined
+    }
     if (this.pops.length || this.recentJoins) over = true
     for (const [key, s] of this.strokes) {
       if (this.inkAlpha(s, now) <= 0) this.strokes.delete(key)
@@ -5888,15 +6193,15 @@ export class Engine {
       ctx.strokeRect(tb[0], tb[1], tb[2] - tb[0], tb[3] - tb[1])
       ctx.setLineDash([])
     }
-    if (this.recentJoins) this.paintConnections()
     this.drawPops()
     this.drawCursors(mine)
     const m = mine && this.marquee
     if (m && Math.abs(m.sx - m.sx0) + Math.abs(m.sy - m.sy0) > 2) {
-      const x = Math.min(m.sx0, m.sx)
-      const y = Math.min(m.sy0, m.sy)
-      const w = Math.abs(m.sx - m.sx0)
-      const h = Math.abs(m.sy - m.sy0)
+      // Above the trays, which it can be in.
+      const ctx = this.octx || this.ctx
+      const [x, y, x1, y1] = this.marqueeBox(m)
+      const w = x1 - x
+      const h = y1 - y
       this.dirty = true
       ctx.setTransform(dpr, 0, 0, dpr, this.ox * dpr, this.oy * dpr)
       ctx.globalAlpha = 0.1
@@ -5909,32 +6214,45 @@ export class Engine {
     }
   }
 
-  showConnections(players: Map<number, string>) {
-    if (!players.size) return
-    this.recentJoins = { players, until: performance.now() + 3500 }
+  // What was connected since the last visit (as RoomDetails has it) gets a rainbow border for a while:
+  // around each piece, or each module of them.
+  showConnections(pieces: [number, string][]) {
+    const patches = newPatches(pieces, this.g, this.room.cols, this.room.rows, this.geo).map(({ cells, edges, cx, cy }) => {
+      const path = new Path2D()
+      for (const line of edges) for (let k = 0; k < line.length; k += 2) k ? path.lineTo(line[k], line[k + 1]) : path.moveTo(line[k], line[k + 1])
+      return { cells, path, cx, cy }
+    })
+    this.recentJoins = patches.length ? { patches, left: GLOW_MS, age: 0 } : undefined
     this.invalidateOverlay()
   }
 
+  // Over the trays, so what's in one shows too.
   paintConnections() {
-    const { ctx, dpr, cam } = this
-    const { players, until } = this.recentJoins!
-    this.dirty = true
+    const { dpr, cam } = this
+    const ctx = this.octx!
+    const { patches, left, age } = this.recentJoins!
+    const alpha = Math.min(1, left / GLOW_FADE, age / GLOW_FADE)
+    const turn = calmMotion() ? 0 : (age / GLOW_TURN) * Math.PI * 2
     ctx.save()
-    ctx.globalAlpha = Math.min(1, Math.max(0, (until - performance.now()) / 650))
-    ctx.lineWidth = 2.5 / cam.z
-    for (const [i, player] of players) {
-      if (this.fr.lifted[i]) continue
-      this.poseInto(i)
+    ctx.lineCap = ctx.lineJoin = 'round'
+    for (const { cells, path, cx, cy } of patches) {
+      const a = cells[0]
+      // Picked up, or taken apart since.
+      if (this.fr.lifted[a] || cells.some((i) => this.g[i] !== this.g[a])) continue
+      this.poseInto(a)
       const [x, y] = this.toScreen(this.qx, this.qy)
-      const r = this.radius * cam.z
-      if (x < -r || y < -r || x > this.vw + r || y > this.vh + r) continue
-      ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, (this.ox + x) * dpr, (this.oy + y) * dpr)
+      const z = dpr * cam.z
+      ctx.setTransform(z, 0, 0, z, (this.ox + x) * dpr, (this.oy + y) * dpr)
       ctx.rotate(this.qa)
-      const path = (this.paths[i] ??= outlinePath(this.geo.pieces[i].outline))
-      ctx.strokeStyle = cursorColor(player)
-      ctx.fillStyle = ctx.strokeStyle + '50'
-      ctx.fill(path)
-      ctx.stroke(path)
+      const rainbow = ctx.createConicGradient(turn, cx, cy)
+      for (let k = 0; k <= 12; k++) rainbow.addColorStop(k / 12, `hsl(${k * 30} 95% 58%)`)
+      ctx.strokeStyle = rainbow
+      // A soft glow, then the border itself.
+      for (const [width, strength] of [[9, 0.3], [3.5, 1]]) {
+        ctx.globalAlpha = alpha * strength
+        ctx.lineWidth = width / cam.z
+        ctx.stroke(path)
+      }
     }
     ctx.restore()
   }
@@ -6080,6 +6398,45 @@ export class Engine {
     }
   }
 
+  // In focus mode, everything around the tray is dimmed: less so while something is being taken out of
+  // it, to see where it goes.
+  drawFocus() {
+    const f = this.focus
+    if (!f || f.pane !== this.pane || !f.value) return
+    const t = this.trays.find((x) => x.id === f.id)
+    const octx = this.octx!
+    octx.setTransform(this.dpr, 0, 0, this.dpr, this.ox * this.dpr, this.oy * this.dpr)
+    octx.beginPath()
+    octx.rect(0, 0, this.vw, this.vh)
+    if (t) {
+      const [x, y] = this.toScreen(t.x, t.y)
+      const z = this.cam.z
+      octx.roundRect(x, y, t.w * z, t.h * z, Math.min(this.geo.S * 0.25 * z, 10))
+    }
+    octx.fillStyle = `rgba(0, 0, 0, ${0.55 * (1 - (1 - f.value) ** 2)})`
+    octx.fill('evenodd')
+  }
+
+  // Eases the dimming in, or out once focus mode is left.
+  stepFocus() {
+    const f = this.focus
+    const now = performance.now()
+    const dt = Math.min(64, now - (this.focusT || now))
+    this.focusT = now
+    if (!f) return void (this.focusT = 0)
+    const d = this.drag
+    const t = d && !d.tray && this.trays.find((x) => x.id === f.id)
+    const leaving = !!t && (d.px < t.x || d.px > t.x + t.w || d.py < t.y || d.py > t.y + t.h)
+    const to = !f.on ? 0 : leaving ? 0.25 : 1
+    const step = dt / DIM_MS
+    f.value = f.value < to ? Math.min(to, f.value + step) : Math.max(to, f.value - step)
+    if (f.value !== to) this.invalidateOverlay()
+    else {
+      this.focusT = 0
+      if (!f.on) this.focus = null
+    }
+  }
+
   // A tray's number, name and buttons along its top edge, above the notes and trays. They scale with
   // the zoom like everything on the table, but never get too small to read.
   // mine: the active pane, whose tray names are hovered (see trayNames).
@@ -6090,7 +6447,11 @@ export class Engine {
     const gap = tag * 0.3
     // Names cut short to fit, by tray id: { rect, text }, so hovering one shows it in full.
     const names = new Map<string, { rect: Rect4; text: string }>()
-    if (mine) this.trayNames = names
+    const tags = new Map<string, Rect4>()
+    if (mine) {
+      this.trayNames = names
+      this.trayTags = tags
+    }
     const shown = this.trays.filter((t) => this.trayTagsFit(t))
     for (const t of shown) {
       const [x, y] = project(cam, vw, vh, t.x, t.y)
@@ -6115,6 +6476,7 @@ export class Engine {
         octx.textAlign = 'center'
         octx.fillText(String(t.num), x0 + tag / 2, mid)
         octx.textAlign = 'start'
+        tags.set(t.id, [x0, y0, x0 + tag, y0 + tag])
         x0 += tag + gap * 0.6
       }
       const name = t.name?.trim()
@@ -6131,8 +6493,28 @@ export class Engine {
       octx.fill()
       octx.fillStyle = '#fff'
       octx.fillText(text, x0 + pad, mid)
+      tags.set(t.id, [tags.get(t.id)?.[0] ?? x0, y0, x0 + w, y0 + tag])
       if (text !== name) names.set(t.id, { rect: [x0, y0, x0 + w, y0 + tag], text: name })
     }
+    // Handles on the corners a tray is resized from, while it's selected or pointed at.
+    for (const t of shown) {
+      const alpha = t.id === this.traySel ? 1 : this.buttonLook(`tray:${t.id}`)?.a || 0
+      if (!alpha || this.holds('tray', t.id)) continue
+      const [x0, y0] = this.toScreen(t.x, t.y)
+      const [x1, y1] = this.toScreen(t.x + t.w, t.y + t.h)
+      octx.setTransform(dpr, 0, 0, dpr, this.ox * dpr, this.oy * dpr)
+      octx.globalAlpha = alpha
+      octx.lineWidth = 1.5
+      octx.strokeStyle = t.id === this.traySel ? this.colors.sel : trayColor(t.color)
+      octx.fillStyle = this.colors.bg
+      for (const [hx, hy] of tags.has(t.id) ? [[x0, y1], [x1, y1]] : [[x0, y0], [x0, y1], [x1, y1]]) {
+        octx.beginPath()
+        octx.roundRect(hx - HANDLE / 2 - 1, hy - HANDLE / 2 - 1, HANDLE + 2, HANDLE + 2, 3)
+        octx.fill()
+        octx.stroke()
+      }
+    }
+    octx.globalAlpha = 1
     for (const t of shown) {
       const look = this.buttonLook(`tray:${t.id}`)
       if (!look) continue
@@ -6190,16 +6572,19 @@ export class Engine {
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.clearRect(0, 0, this.overlay!.width, this.overlay!.height)
     }
-    this.cursorsDrawn = this.cursors.size > 0 || this.trays.length > 0 || this.refs.length > 0 || this.strokes.size > 0
+    this.cursorsDrawn = this.cursors.size > 0 || this.trays.length > 0 || this.refs.length > 0 || this.strokes.size > 0 || !!this.focus || !!this.marquee || !!this.recentJoins
     this.stepButtons()
+    this.stepFocus()
   }
 
   drawCursors(mine: boolean) {
     const ctx = this.octx
     if (!ctx) return
+    this.drawFocus()
     if (this.strokes.size) this.paintInk(ctx, this.cam, this.vw, this.vh)
     this.drawRefButtons()
     this.drawTrayTags(mine)
+    if (this.recentJoins) this.paintConnections()
     if (!this.cursors.size) return
     this.paintCursors(ctx, this.cam, this.vw, this.vh)
   }

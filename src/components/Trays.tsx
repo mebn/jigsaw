@@ -10,7 +10,7 @@ interface TrayButtonProps {
 export function TrayButton({ engine }: TrayButtonProps) {
   const place = (x: number | null, y: number | null) => engine.addTray(x == null ? undefined : engine.clientToWorld(x, y!))
   return (
-    <PlaceButton onPlace={place} ghost="tray-ghost" label="Tray" shortcut="T" title="Tray">
+    <PlaceButton onPlace={place} ghost="tray-ghost" label="Workspace" shortcut="T" title="Workspace">
       <TrayIcon />
     </PlaceButton>
   )

@@ -32,6 +32,27 @@ export const Moon = (p: IconProps) => (
   </Svg>
 )
 
+export const Sun = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="3.8" />
+    <path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18" />
+  </Svg>
+)
+
+export const Palette = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 4a8 8 0 1 0 0 16c1.3 0 1.9-.8 1.9-1.7 0-1.3-1-1.6-1-2.7 0-.9.7-1.6 1.7-1.6h2A3.4 3.4 0 0 0 20 10.6C20 6.9 16.4 4 12 4Z" />
+    <path d="M8 11.5h.01M10.5 8h.01M14.5 8h.01" strokeWidth="2.2" />
+  </Svg>
+)
+
+export const Undo = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M8.5 5 4.5 9l4 4" />
+    <path d="M4.5 9H14a5 5 0 0 1 0 10H9" />
+  </Svg>
+)
+
 export const Sound = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4 9.5h3l4.5-4v13L7 14.5H4v-5Z" />
