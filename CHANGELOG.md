@@ -6,8 +6,7 @@
 - Drag a workspace's border to move it (`Alt+drag` anywhere in it), or a corner to resize it.
 - Workspaces keep their size and stay when empty.
 - **Focus mode**: double click a workspace to fill the view with it.
-- `Ctrl+A` selects everything inside a workspace.
-- Pieces sent to a workspace with `1`–`9` land in free space.
+- `1`–`9` go to a workspace when nothing is selected, and `Ctrl+A` selects inside one.
 - New workspaces have auto sort off; `Shift+T` makes one with it on.
 - What was connected while you were away now glows on the table in rainbow colours.
 - New **Appearance** settings, with your own table background for light and dark mode.

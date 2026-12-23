@@ -1,5 +1,5 @@
 // Imperative canvas engine: rendering (with WebGPU, see gpu.ts), camera, dragging, rotation and snapping.
-import { buildPuzzle, gridOffset, mod4, neighbours, outlinePath, pack, packExtent, packInto, rot, scatter, unitCells } from './geometry.ts'
+import { buildPuzzle, gridOffset, mod4, neighbours, outlinePath, pack, packExtent, rot, scatter, unitCells } from './geometry.ts'
 import { spriteCorners, spriteFormat } from './sprites.ts'
 import type { SpriteFormat } from './sprites.ts'
 import { createGpu, PieceInstances, premul, RefInstances, TrayInstances } from './gpu.ts'
@@ -1636,6 +1636,16 @@ export class Engine {
     this.invalidate()
   }
 
+  // A number key with nothing selected: goes to the tray with that number, if there is one. In focus
+  // mode, the focus moves to it.
+  goToTray(num: number) {
+    const t = this.trays.find((x) => x.num === num)
+    if (!t) return false
+    if (this.focusHere()) this.focusTray(t.id)
+    else this.showTray(t)
+    return true
+  }
+
   // Focus mode, if it's on in the active pane.
   focusHere() {
     const f = this.focus
@@ -2661,12 +2671,12 @@ export class Engine {
       if (e.repeat) return
       return key === ' ' ? this.spin(1, e.shiftKey) : this.gather(e.shiftKey)
     }
-    // A number with pieces selected sends them to the tray with that number.
+    // A number with pieces selected sends them to the tray with that number; otherwise it goes there.
     if (/^[1-9]$/.test(key)) {
       if (this.sel.size) {
         e.preventDefault()
         if (!e.repeat) this.sendToTray(+key)
-      }
+      } else if (!e.repeat && this.goToTray(+key)) e.preventDefault()
       return
     }
     // R with a tray selected opens its menu with the name ready to type over.
@@ -5217,7 +5227,7 @@ export class Engine {
 
   // A number key with pieces selected, or Send to in their menu: puts them in the tray with that
   // number (or id) and takes them out of any other tray. In an empty tray they're laid out in a grid in
-  // its middle; otherwise they go where there's room, clear of everything in it (see packInto).
+  // its middle; otherwise they go last, after what's in it already (see appendSpots).
   sendToTray(which: number | string) {
     const t = this.trays.find((x) => (typeof which === 'number' ? x.num === which : x.id === which))
     if (!t) return
@@ -5228,14 +5238,11 @@ export class Engine {
     const mods = this.modules(ids)
     const boxes = mods.map((m) => this.bbox(m, packExtent(this.geo)))
     const moved = this.withGroups(ids)
-    this.landTray(t)
-    const taken = this.trayTaken(t, moved)
+    const rest = t.pieces.filter((i) => !moved.has(i))
     let spots: Vec2[]
-    if (taken.length) {
-      // As close to the edges as pieces can lie without the tray growing.
-      const m = this.trayEdge - packExtent(this.geo)
-      spots = packInto(boxes, taken, { x0: t.x + m, y0: t.y + m, x1: t.x + t.w - m, y1: t.y + t.h - m }, this.geo.S)
-    } else {
+    this.landTray(t)
+    if (rest.length) spots = this.appendSpots(rest, boxes, t)
+    else {
       // The grid's extent around its middle, put in the middle of the tray.
       spots = pack(boxes, this.geo.S)
       let gx0 = Infinity
@@ -5276,35 +5283,45 @@ export class Engine {
     this.autoSort(change)
   }
 
-  // The boxes of everything lying in a tray, or over it: pieces (other than those in but), where they are
-  // headed, and the notes and images, as far as they are inside it.
-  trayTaken(t: Tray, but: Set<number>): Box[] {
-    const x1 = t.x + t.w
-    const y1 = t.y + t.h
-    const e = packExtent(this.geo)
-    const boxes = new Map<number, Box>()
-    for (let i = 0; i < this.n; i++) {
-      if (but.has(i)) continue
-      const [x, y] = this.target(i)
-      const b = boxes.get(this.g[i])
-      if (!b) boxes.set(this.g[i], { x0: x - e, y0: y - e, x1: x + e, y1: y + e })
-      else {
-        b.x0 = Math.min(b.x0, x - e)
-        b.y0 = Math.min(b.y0, y - e)
-        b.x1 = Math.max(b.x1, x + e)
-        b.y1 = Math.max(b.y1, y + e)
+  // Where boxes (of modules, in the order they lie) go when put after the pieces in rest: on along
+  // the bottom row of rest, left to right, then in new rows under it, like lines of text. The rows
+  // are as wide as the tray, or as a square grid of everything if that's wider. Returns each box's centre.
+  appendSpots(rest: number[], boxes: Box[], tray: Tray) {
+    const S = this.geo.S
+    const gap = S * 0.12
+    const have = this.modules(rest).map((m) => this.bbox(m, packExtent(this.geo)))
+    const all = have.concat(boxes)
+    const left = Math.min(...have.map((b) => b.x0))
+    const avg = all.reduce((a, b) => a + b.x1 - b.x0 + gap, 0) / all.length
+    const right = Math.max(...have.map((b) => b.x1), tray.x + tray.w - gap * 2, left + Math.ceil(Math.sqrt(all.length)) * avg - gap)
+    // The bottom row: what lies within half a piece of the lowest middle.
+    const mid = (b: Box) => (b.y0 + b.y1) / 2
+    const low = Math.max(...have.map(mid))
+    const row = have.filter((b) => mid(b) > low - S / 2)
+    let x = Math.max(...row.map((b) => b.x1)) + gap
+    const cy = row.reduce((a, b) => a + mid(b), 0) / row.length
+    let bottom = Math.max(...have.map((b) => b.y1))
+    // The top of the new row being filled, once the bottom row is full; boxes line up along it.
+    let top: number | null = null
+    // In reading order of where they lie now.
+    const order = boxes.map((_, k) => k).sort((a, b) => {
+      const p = boxes[a]
+      const q = boxes[b]
+      return Math.round((mid(p) - mid(q)) / S) || p.x0 - q.x0
+    })
+    const out: Vec2[] = new Array(boxes.length)
+    for (const k of order) {
+      const b = boxes[k]
+      const w = b.x1 - b.x0
+      const h = b.y1 - b.y0
+      if (x + w > right + gap && x > left) {
+        x = left
+        top = bottom + gap
       }
-    }
-    const over = (b: Box) => b.x0 < x1 && b.x1 > t.x && b.y0 < y1 && b.y1 > t.y
-    const out = [...boxes.values()].filter(over)
-    const add = (x: number, y: number, w: number, h: number) => {
-      const b = { x0: x, y0: y, x1: x + w, y1: y + h }
-      if (over(b)) out.push({ x0: Math.max(b.x0, t.x), y0: Math.max(b.y0, t.y), x1: Math.min(b.x1, x1), y1: Math.min(b.y1, y1) })
-    }
-    for (const n of this.notes?.get() || []) add(n.x, n.y, n.w, n.h)
-    for (const r of this.refs) {
-      const [w, h] = this.refSize(r)
-      add(r.x - w / 2, r.y - h / 2, w, h)
+      const y = top === null ? cy : top + h / 2
+      out[k] = [x + w / 2, y]
+      bottom = Math.max(bottom, y + h / 2)
+      x += w + gap
     }
     return out
   }
