@@ -1,52 +1,59 @@
 import { neighbours } from '../../shared/grid.ts'
 import type { RoomDetails } from '../../shared/protocol.ts'
+import { pack } from './geometry.ts'
 import type { PuzzleGeometry } from './geometry.ts'
 
-// Pieces joined to each other, outlined as one: cells lists them, and edges is the border around them
-// all, as lines of x, y pairs. Everything is relative to the middle of the first cell, before any turn.
-// The patch's own middle is (cx, cy).
-export interface Patch {
-  cells: number[]
-  edges: number[][]
-  cx: number
-  cy: number
-}
-
-// The pieces connected since the last visit (newPieces) as patches: those next to each other in the
-// same group (by groups, each cell's group) go together, and a long piece is always whole.
-export function newPatches(newPieces: NonNullable<RoomDetails['newPieces']>, groups: ArrayLike<number>, cols: number, rows: number, geo: PuzzleGeometry): Patch[] {
-  const unit = (i: number) => geo.unit?.[i] ?? i
-  const units = new Set(newPieces.map(([i]) => unit(i)))
-  const fresh = new Set(geo.pieces.filter(({ i }) => units.has(unit(i))).map(({ i }) => i))
-  const joined = (i: number, j: number) => unit(i) === unit(j) || groups[i] === groups[j]
-  const left = new Set(fresh)
-  const patches: Patch[] = []
-  for (const start of left) {
-    left.delete(start)
-    const cells = [start]
-    for (const i of cells) for (const j of neighbours(i, cols, rows)) if (joined(i, j) && left.delete(j)) cells.push(j)
-    const inside = new Set(cells)
-    const o = geo.pieces[start]
-    const edges: number[][] = []
-    let x0 = 0, y0 = 0, x1 = 0, y1 = 0
-    for (const i of cells) {
-      const { outline, sides, cx, cy, col, row } = geo.pieces[i]
-      const dx = cx - o.cx
-      const dy = cy - o.cy
-      x0 = Math.min(x0, dx)
-      y0 = Math.min(y0, dy)
-      x1 = Math.max(x1, dx)
-      y1 = Math.max(y1, dy)
-      // The cells across its top, right, bottom and left sides.
-      const across = [row ? i - cols : -1, col < cols - 1 ? i + 1 : -1, row < rows - 1 ? i + cols : -1, col ? i - 1 : -1]
-      across.forEach((j, side) => {
-        if (inside.has(j)) return
-        const line: number[] = []
-        for (let k = sides[side]; k <= sides[side + 1]; k++) line.push(outline[k * 2] + dx, outline[k * 2 + 1] + dy)
-        edges.push(line)
-      })
-    }
-    patches.push({ cells, edges, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 })
+// Keep only the pieces on new seams. Each connected patch gets its own
+// position in the recap, so unrelated patches give no hints about placement.
+export function layoutSections(room: Pick<RoomDetails, 'newPieces' | 'cols' | 'rows' | 'pieces'>, geo: PuzzleGeometry, portrait = false) {
+  const highlights = new Map<number, string>()
+  const units = new Map<number, string>()
+  for (const [i, player] of room.newPieces ?? []) units.set(geo.unit?.[i] ?? i, player)
+  for (const { i } of geo.pieces) {
+    const player = units.get(geo.unit?.[i] ?? i)
+    if (player) highlights.set(i, player)
   }
-  return patches
+
+  const remaining = new Set(highlights.keys())
+  const patches = []
+  const gap = geo.S * 0.65
+  for (const start of remaining) {
+    remaining.delete(start)
+    const cells = [start]
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+    for (const i of cells) {
+      const { cx, cy } = geo.pieces[i]
+      left = Math.min(left, cx)
+      top = Math.min(top, cy)
+      right = Math.max(right, cx)
+      bottom = Math.max(bottom, cy)
+      for (const j of neighbours(i, room.cols, room.rows)) {
+        const samePiece = geo.unit && geo.unit[i] === geo.unit[j]
+        if ((samePiece || room.pieces[i].g === room.pieces[j].g) && remaining.delete(j)) cells.push(j)
+      }
+    }
+    const w = right - left + geo.w + 2 * geo.pad + gap
+    const h = bottom - top + geo.h + 2 * geo.pad + gap
+    patches.push({ cells, cx: (left + right) / 2, cy: (top + bottom) / 2, w, h })
+  }
+
+  // Reuse the table's grid layout, with more rows on a narrow screen.
+  const boxes = patches.map(({ w, h }) => ({ x0: 0, y0: 0, x1: portrait ? h : w, y1: portrait ? w : h }))
+  const centres = pack(boxes, geo.S, false, true)
+  const positions = []
+  let width = 0, height = 0
+  for (const [k, patch] of patches.entries()) {
+    const [x, y] = portrait ? [centres[k][1], centres[k][0]] : centres[k]
+    width = Math.max(width, 2 * Math.abs(x) + patch.w)
+    height = Math.max(height, 2 * Math.abs(y) + patch.h)
+    for (const i of patch.cells) {
+      const { cx, cy } = geo.pieces[i]
+      positions.push({ i, x: x + cx - patch.cx, y: y + cy - patch.cy })
+    }
+  }
+  for (const p of positions) {
+    p.x += width / 2
+    p.y += height / 2
+  }
+  return { positions, highlights, count: units.size, size: { w: width, h: height } }
 }

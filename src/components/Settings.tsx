@@ -1,8 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { useApp } from '../lib/app.ts'
-import type { Theme } from '../lib/app.ts'
-import { BACKGROUNDS, PRESETS } from '../lib/background.ts'
 import {
   Changelog as ChangelogIcon,
   Clock,
@@ -13,15 +11,11 @@ import {
   Lock,
   Moon,
   Note,
-  Palette,
   Piece,
   Sound,
-  Sun,
-  Undo,
   User,
   Wrench,
 } from './icons.tsx'
-import ColorPicker from './ColorPicker.tsx'
 import Feedback from './Feedback.tsx'
 import Dialog from './Dialog.tsx'
 import { useLinger } from '../lib/linger.ts'
@@ -37,13 +31,13 @@ const AccountPanel = lazy(() => loadAccount().then((m) => ({ default: m.AccountP
 const HelpPanel = lazy(loadHelp)
 
 // Header button that opens the settings dialog, with its panels in a list down the side:
-// general (sounds and such, then feedback, the changelog and the source link), appearance (dark mode and
-// the table's background), account, and in a jigsaw (help) how to play.
+// general (dark mode, sounds, then feedback, the changelog and the source link), account, and in a
+// jigsaw (help) how to play.
 // In development (npm run dev) general also has the dev menu switch.
 // In a private jigsaw general also has a button that shows its link.
 // openRef.current(panel) opens it on that panel, as H does with how to play (see Room).
 // Escape opens it when nothing else takes it (see overlays.ts). The dialog closes on Escape.
-type SettingsPanel = 'general' | 'appearance' | 'account' | 'help'
+type SettingsPanel = 'general' | 'account' | 'help'
 // What Settings puts in openRef: opens the dialog on a panel.
 export type OpenSettings = (panel: SettingsPanel) => void
 
@@ -58,33 +52,6 @@ interface PanelRow {
   title: string
   icon: ReactNode
   shortcut?: string
-}
-
-// A theme's table background: its colour, which opens a picker below, and a button back to the usual one
-// once it's changed.
-function BackgroundRow({ theme, title, icon, open, onToggle }: { theme: Theme; title: string; icon: ReactNode; open: boolean; onToggle: () => void }) {
-  const { background, setBackground } = useApp()
-  const color = background[theme]
-  const shown = color ?? BACKGROUNDS[theme]
-  const set = (c: string) => setBackground(theme, c === BACKGROUNDS[theme] ? null : c)
-  return (
-    <>
-      <div className="color-line">
-        <button className="settings-row" aria-expanded={open} onClick={onToggle}>
-          {icon}
-          <span>{title}</span>
-          <span className="color-code">{shown}</span>
-          <span className="color-swatch" style={{ background: shown }} aria-hidden="true" />
-        </button>
-        {color && (
-          <button className="color-reset" onClick={() => setBackground(theme, null)} aria-label={`Reset the ${theme} mode background`} data-tip="Reset">
-            <Undo />
-          </button>
-        )}
-      </div>
-      {open && <ColorPicker value={shown} onChange={set} label={`${title} background`} presets={PRESETS[theme]} />}
-    </>
-  )
 }
 
 export default function Settings({ privateRoom = false, help = false, openRef }: SettingsProps) {
@@ -105,13 +72,9 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
   const closeFeedback = useCallback(() => setFeedback(false), [])
   const [feedbackShown, feedbackClosing] = useLinger(feedback)
   const dark = theme === 'dark'
-  // The theme whose background is being picked.
-  const [picking, setPicking] = useState<Theme | null>(null)
-  const pickingToggle = (t: Theme) => () => setPicking((p) => (p === t ? null : t))
 
   const panels = ([
     { key: 'general', title: 'General', icon: <Gear /> },
-    { key: 'appearance', title: 'Appearance', icon: <Palette /> },
     { key: 'account', title: 'Account', icon: <User /> },
     help && { key: 'help', title: 'How to play', icon: <Help />, shortcut: 'H' },
   ] as (PanelRow | false)[]).filter((p) => !!p)
@@ -181,6 +144,19 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
           <div className={`settings-panel settings-${shown}`} key={shown}>
             {shown === 'general' && (
               <>
+                <section className="settings-section" aria-labelledby="settings-appearance">
+                  <h2 className="label" id="settings-appearance">Appearance</h2>
+                  <button className="settings-row" role="switch" aria-checked={dark} onClick={toggleTheme}>
+                    <Moon />
+                    <span>Dark mode</span>
+                    <span className={`switch${dark ? ' on' : ''}`} aria-hidden="true" />
+                  </button>
+                  <button className="settings-row" role="switch" aria-checked={autoHide} onClick={toggleAutoHide}>
+                    <Clock />
+                    <span>Auto-hide controls</span>
+                    <span className={`switch${autoHide ? ' on' : ''}`} aria-hidden="true" />
+                  </button>
+                </section>
                 <section className="settings-section" aria-labelledby="settings-prefs">
                   <h2 className="label" id="settings-prefs">Preferences</h2>
                   <button className="settings-row" role="switch" aria-checked={sound} onClick={toggleSound}>
@@ -232,28 +208,6 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
                     <span>Source on GitHub</span>
                     <External className="settings-ext" />
                   </a>
-                </section>
-              </>
-            )}
-            {shown === 'appearance' && (
-              <>
-                <section className="settings-section" aria-labelledby="settings-look">
-                  <h2 className="label" id="settings-look">Look</h2>
-                  <button className="settings-row" role="switch" aria-checked={dark} onClick={toggleTheme}>
-                    <Moon />
-                    <span>Dark mode</span>
-                    <span className={`switch${dark ? ' on' : ''}`} aria-hidden="true" />
-                  </button>
-                  <button className="settings-row" role="switch" aria-checked={autoHide} onClick={toggleAutoHide}>
-                    <Clock />
-                    <span>Auto-hide controls</span>
-                    <span className={`switch${autoHide ? ' on' : ''}`} aria-hidden="true" />
-                  </button>
-                </section>
-                <section className="settings-section" aria-labelledby="settings-background">
-                  <h2 className="label" id="settings-background">Table background</h2>
-                  <BackgroundRow theme="light" title="Light mode" icon={<Sun />} open={picking === 'light'} onToggle={pickingToggle('light')} />
-                  <BackgroundRow theme="dark" title="Dark mode" icon={<Moon />} open={picking === 'dark'} onToggle={pickingToggle('dark')} />
                 </section>
               </>
             )}

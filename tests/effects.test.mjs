@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildPuzzle } from '../src/lib/geometry.ts'
-import { newPatches } from '../src/lib/sections.ts'
+import { layoutSections } from '../src/lib/sections.ts'
 import { openDb } from '../server/db.ts'
 import { createHub } from '../server/hub.ts'
 import { createPlayers } from '../server/players.ts'
@@ -9,22 +9,23 @@ import { createTable } from '../server/table.ts'
 import { createRooms } from '../server/rooms.ts'
 import { Readable } from 'node:stream'
 
-test('new connections are outlined per module, with a long piece whole and inner seams left out', () => {
+test('recaps isolate new patches, separating unjoined neighbours and including entire long pieces', () => {
   const spec = { cols: 8, rows: 4, width: 800, height: 400, shape: 'classic', seed: 1 }
   const geo = buildPuzzle(spec)
-  // 0 and 1 are joined, and 2 and 3; 1 and 2 are only neighbours in the picture.
-  const groups = geo.pieces.map(({ i }) => (i < 2 ? 0 : i < 4 ? 2 : i))
-  const patches = newPatches([0, 1, 2, 3].map((i) => [i, 'alice']), groups, 8, 4, geo)
-  assert.deepEqual(patches.map((p) => p.cells), [[0, 1], [2, 3]])
-  // Two cells have eight sides, less the seam between them on both.
-  assert.deepEqual(patches.map((p) => p.edges.length), [6, 6])
-  assert.equal(patches[0].cx, geo.w / 2)
+  const pieces = geo.pieces.map(({ i }) => ({ g: i < 2 ? 0 : 2 }))
+  const newPieces = [0, 1, 2, 3].map((i) => [i, 'alice'])
+  const { count, positions } = layoutSections({ ...spec, pieces, newPieces }, geo)
+  assert.equal(count, 4)
+  assert.deepEqual(positions.map((p) => p.i), [0, 1, 2, 3])
+  assert.equal(positions[1].x - positions[0].x, geo.w)
+  assert.ok(Math.hypot(positions[2].x - positions[1].x, positions[2].y - positions[1].y) > geo.w)
   const long = buildPuzzle({ ...spec, longPieces: true })
   const cell = long.unit.findIndex((id, i) => id !== i)
   assert.ok(cell >= 0)
-  const [patch, ...rest] = newPatches([[cell, 'bob']], long.unit, 8, 4, long)
-  assert.equal(rest.length, 0)
-  assert.equal(patch.cells.length, long.unit.filter((id) => id === long.unit[cell]).length)
+  const section = layoutSections({ ...spec, pieces, newPieces: [[cell, 'bob']] }, long)
+  assert.equal(section.count, 1)
+  assert.equal(section.highlights.get(long.unit[cell]), 'bob')
+  assert.equal(section.positions.length, long.unit.filter((id) => id === long.unit[cell]).length)
 })
 
 test('only returning players see still-connected pieces joined since their last visit', async (t) => {
