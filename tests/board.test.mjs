@@ -4,6 +4,7 @@ import test from 'node:test'
 // The keyboard overlay registers on import. Exercise the table without a GPU.
 globalThis.window = new EventTarget()
 const { Engine } = await import('../src/lib/engine.ts')
+const { packInto } = await import('../src/lib/geometry.ts')
 
 test('a join and automatic rotation of the same piece undo together', () => {
   const engine = Object.create(Engine.prototype)
@@ -177,4 +178,38 @@ test('resizing a workspace stops at the pieces in it', () => {
   assert.deepEqual([e.trays[0].x, e.trays[0].y, e.trays[0].w, e.trays[0].h], [100, 100, 600, 550])
   e.moveTraySize(0, 0)
   assert.equal(e.trays[0].x + e.trays[0].w, 300 + e.trayEdge)
+})
+
+test('pieces sent to a workspace land clear of everything in it', () => {
+  let seed = 7
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const box = (x, y, w, h) => ({ x0: x, y0: y, x1: x + w, y1: y + h })
+  const overlap = (a, b) => a.x0 < b.x1 - 1e-6 && b.x0 < a.x1 - 1e-6 && a.y0 < b.y1 - 1e-6 && b.y0 < a.y1 - 1e-6
+  for (let round = 0; round < 200; round++) {
+    const area = box(0, 0, 100 + rnd() * 900, 100 + rnd() * 600)
+    const some = (n, w, h) => Array.from({ length: Math.floor(rnd() * n) + 1 }, () => box(rnd() * w - 50, rnd() * h - 50, 60 + rnd() * 150, 60 + rnd() * 150))
+    const taken = some(12, area.x1, area.y1)
+    const boxes = some(12, 3000, 3000)
+    const put = packInto(boxes, taken, area, 50).map(([x, y], k) => {
+      const w = boxes[k].x1 - boxes[k].x0
+      const h = boxes[k].y1 - boxes[k].y0
+      return box(x - w / 2, y - h / 2, w, h)
+    })
+    put.forEach((b, k) => {
+      for (const o of [...taken, ...put.slice(k + 1)]) assert.ok(!overlap(b, o))
+      assert.ok(b.x0 >= area.x0 && b.y0 >= area.y0)
+    })
+  }
+  // Free room inside is used before anything goes below.
+  const [at] = packInto([box(900, 900, 50, 50)], [box(0, 0, 100, 200), box(150, 150, 50, 50)], box(0, 0, 200, 200), 50)
+  assert.deepEqual(at, [131, 25])
+})
+
+test('what a workspace holds is measured where its pieces are headed', () => {
+  const engine = Object.assign(Object.create(Engine.prototype), {
+    geo: { w: 10, h: 10, pad: 0, S: 10 }, n: 3, g: [0, 1, 2],
+    x: [900, 50, 60], y: [900, 50, 60], moving: new Map([[0, [20, 20]]]), refs: [], notes: null,
+  })
+  const taken = engine.trayTaken({ x: 0, y: 0, w: 100, h: 100, pieces: [0, 1] }, new Set([2]))
+  assert.deepEqual(taken, [{ x0: 15, y0: 15, x1: 25, y1: 25 }, { x0: 45, y0: 45, x1: 55, y1: 55 }])
 })

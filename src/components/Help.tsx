@@ -79,7 +79,7 @@ const SECTIONS = [
       [<Combo key="ss" keys={['Shift', 'Space']} />, 'Rotate together'],
       [<Key key="g">G</Key>, 'Sort into a grid'],
       [<Combo key="sg" keys={['Shift', 'G']} />, 'Shuffle into a grid'],
-      [<Range key="tn" from="1" to="9" />, 'Send to workspace, or go to it'],
+      [<Range key="tn" from="1" to="9" />, 'Send to workspace'],
       [<Key key="rn">R</Key>, 'Rename the selected workspace'],
       [<Combo key="sa" keys={[MOD, 'A']} />, 'Select all'],
       [<Combo key="sf" keys={[MOD, 'F']} />, 'Search notes and workspaces'],

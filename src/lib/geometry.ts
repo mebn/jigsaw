@@ -577,6 +577,64 @@ export function packExtent({ w, h, pad }: Pick<PuzzleGeometry, 'w' | 'h' | 'pad'
   return Math.max(w, h) / 2 + pad * 0.7
 }
 
+// Finds room for boxes in an area with other boxes (taken) in it, clear of those and of each other.
+// Each goes, in reading order of where they lie now, to the first free spot from the top left, in rows.
+// What doesn't fit goes on below, in rows as wide as the area, or as a square grid of everything if
+// that's wider. Returns the new centre of each box. S is the puzzle's piece size (see buildPuzzle).
+export function packInto(boxes: Box[], taken: Box[], area: Box, S: number): Point[] {
+  const gap = S * 0.12
+  const slack = S * 1e-6
+  // By their left edges, for finding the first opening along a row in one go.
+  const have = [...taken].sort((a, b) => a.x0 - b.x0)
+  // Where a row can start: at the top, or right under any of the boxes.
+  const rows = [...new Set([area.y0, ...taken.map((b) => b.y1 + gap).filter((y) => y > area.y0)])].sort((a, b) => a - b)
+  const all = boxes.concat(taken)
+  const wide = all.reduce((sum, b) => sum + b.x1 - b.x0 + gap, 0) / all.length
+  const right = Math.max(area.x1, area.x0 + Math.ceil(Math.sqrt(all.length)) * wide - gap)
+  // Looks in the rows between the area's top and bottom, up to x1. A box no smaller than the last one
+  // looked for can't fit before where that went, so thousands of alike pieces stay quick.
+  const finder = (x1: number, bottom: number) => {
+    let last = { w: Infinity, h: Infinity, y: -Infinity }
+    return (w: number, h: number): Point | null => {
+      const from = w >= last.w && h >= last.h ? last.y : -Infinity
+      last = { w, h, y: Infinity }
+      for (const y of rows) {
+        if (y < from) continue
+        if (y + h > bottom + slack) break
+        let x = area.x0
+        for (const b of have) {
+          if (b.y0 - gap >= y + h - slack || b.y1 + gap <= y + slack) continue
+          if (b.x0 - gap >= x + w - slack) break
+          x = Math.max(x, b.x1 + gap)
+        }
+        // One wider than a whole row gets a row to itself.
+        if (x + w > x1 + slack && (bottom < Infinity || x > area.x0)) continue
+        last.y = y
+        return [x, y]
+      }
+      return null
+    }
+  }
+  const inside = finder(area.x1, area.y1)
+  const beyond = finder(right, Infinity)
+  const mid = (b: Box) => (b.y0 + b.y1) / 2
+  const order = boxes.map((_, k) => k).sort((a, b) => Math.round((mid(boxes[a]) - mid(boxes[b])) / S) || boxes[a].x0 - boxes[b].x0)
+  const out: Point[] = new Array(boxes.length)
+  for (const k of order) {
+    const w = boxes[k].x1 - boxes[k].x0
+    const h = boxes[k].y1 - boxes[k].y0
+    const [x, y] = (inside(w, h) || beyond(w, h))!
+    out[k] = [x + w / 2, y + h / 2]
+    const at = have.findIndex((b) => b.x0 > x)
+    have.splice(at < 0 ? have.length : at, 0, { x0: x, y0: y, x1: x + w, y1: y + h })
+    const row = y + h + gap
+    const r = rows.findIndex((v) => v >= row - slack)
+    if (r < 0) rows.push(row)
+    else if (rows[r] > row + slack) rows.splice(r, 0, row)
+  }
+  return out
+}
+
 // Lays boxes ({ x0, y0, x1, y1 }) out in a square grid centred on 0, each near where it lies now,
 // so neighbours stay neighbours (or in random order, with shuffle, or in the order given, with
 // keep): the top boxes fill the first row, left to right, the next ones the second, and so on. A
