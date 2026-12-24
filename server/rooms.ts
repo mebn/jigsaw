@@ -9,6 +9,7 @@ import { fail, ipOf, isJson, ok, printable, rateLimit, readBody, readForm, readJ
 import type { Reply } from './http.ts'
 import type { Hub } from './hub.ts'
 import type { SharedRoom } from './meta.ts'
+import { tokenIn, tokenOf } from './players.ts'
 import type { Players } from './players.ts'
 import type { createTable } from './table.ts'
 
@@ -306,8 +307,8 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
           !Number.isInteger(p.g) || p.g < 0 || p.g >= pieces.length) return fail(400, 'invalid piece')
       indices.add(p.i)
     }
-    // The creator proves who they are with their passphrase, and becomes the owner.
-    const owner = players.whoIs(b.passphrase, ip)
+    // The creator proves who they are with their login token, and becomes the owner.
+    const owner = players.whoIs(tokenIn(b), ip)
     if (!owner) return fail(403, 'log in to create a jigsaw')
     // A private jigsaw's link is all it takes to join, so it gets an id too long to guess.
     const hidden = !!b.private
@@ -358,7 +359,7 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
         online: hub.online(id),
         players: [...known.values()],
       }
-      const me = req.headers['x-passphrase'] && players.asking(req)?.id
+      const me = tokenOf(req) && players.asking(req)?.id
       const since = me && details.seen[me]
       if (me && since) {
         const pieces = table.newPieces(id, since, me)
@@ -386,17 +387,17 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
     // Read here, before the other posts, as it's bigger than they may be.
     // Only its maker may give it one (anyone logged in, for a jigsaw from before they had makers), so
     // nobody can put their own picture on someone else's link. Private jigsaws show no preview.
-    // It comes as the JPEG itself, with the player's passphrase in X-Passphrase (see api.preview in the
+    // It comes as the JPEG itself, with the player's login token in X-Login-Token (see api.preview in the
     // page); from pages before that, as JSON with the picture as a data URL.
     if (route === 'POST preview') {
-      let passphrase: unknown = req.headers['x-passphrase']
+      let token: unknown = tokenOf(req)
       let picture: Picture | null
       if (isJson(req)) {
-        const p = await readJson<{ image: string; passphrase: string }>(req, 2 * PREVIEW_MAX)
-        passphrase = p.passphrase
+        const p = await readJson<{ image: string; token?: string; passphrase?: string }>(req, 2 * PREVIEW_MAX)
+        token = tokenIn(p)
         picture = fromDataUrl(p.image)
       } else picture = { type: String(req.headers['content-type'] || '').trim().toLowerCase(), bytes: await readBody(req, PREVIEW_MAX) }
-      const who = players.whoIs(passphrase, ipOf(req))
+      const who = players.whoIs(token, ipOf(req))
       if (!who || room.private || (room.owner && who.id !== room.owner)) return fail(403, 'only the player who made this jigsaw can set its preview')
       const bytes = previewBytes(picture)
       if (!bytes) return fail(400, 'bad request')
@@ -405,10 +406,10 @@ export function createRooms({ prepare, tx, deleteRoom }: Db, hub: Hub, players: 
       })
       return ok({ ok: true })
     }
-    const b = await readJson<{ passphrase: string; players: string[]; seconds: number; client: string }>(req)
+    const b = await readJson<{ token?: string; passphrase?: string; players: string[]; seconds: number; client: string }>(req)
     // Reading the request yielded to other calls, including a possible deletion.
     if (!q.room.get(id)) return fail(404, 'not found')
-    const who = players.whoIs(b.passphrase, ipOf(req))
+    const who = players.whoIs(tokenIn(b), ipOf(req))
     // Only the player who created the jigsaw may delete it; old jigsaws have no owner.
     if (route === 'DELETE ') {
       if (!room.owner || who?.id !== room.owner) return fail(403, 'only the player who made this jigsaw can delete it')

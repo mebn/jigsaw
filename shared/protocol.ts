@@ -29,7 +29,7 @@ export const LIMITS = {
 
 // Error messages the pages act on, not just show.
 export const ERRORS = {
-  unknownPassphrase: 'unknown passphrase',
+  unknownLogin: 'unknown login',
   nameTaken: 'taken',
 } as const
 
@@ -48,9 +48,9 @@ export interface PlayerRef {
   avatar?: number
 }
 
-// A player as they log in: for a player with an email, passphrase is this device's login token.
+// A player as they log in: token is this browser's login, which is all that keeps it logged in.
 export interface PlayerLogin extends PlayerRef {
-  passphrase: string
+  token: string
   email?: string | null
 }
 
@@ -315,7 +315,7 @@ export interface NewRoom extends PuzzleSpec {
   name: string
   private: boolean
   pieces: PiecePlacement[]
-  passphrase?: string
+  token?: string
 }
 
 // ---- the room socket -------------------------------------------------------------
@@ -344,7 +344,7 @@ export interface Spin {
 // relayed, never saved, and not queued while offline.
 export type ClientMessage =
   // Who is logged in on the page: sent on every connect, and again when that changes.
-  | { type: 'hello'; passphrase: string | null }
+  | { type: 'hello'; token: string | null }
   | { type: 'grab'; ids: number[]; ox: number[]; oy: number[]; r0: number[]; px: number; py: number; k?: number; tray?: boolean }
   | { type: 'live'; px: number; py: number; k: number }
   // How what the page holds swings (radians, around (px, py)): its pieces, and images, notes and trays

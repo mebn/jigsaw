@@ -52,8 +52,8 @@ Vite only strips the types when it builds or serves the app, so type errors don'
 
 ## Email
 
-Players can switch their login to an email and password. No email is ever sent.
+Players stay logged in on the browser they picked a name in, and can add an email and password to log in anywhere else. No email is ever sent.
 
 ## Behind a proxy
 
-The server limits wrong passphrases, new players and new jigsaws per address. Behind a reverse proxy or CDN every request comes from the proxy's address, so set `CLIENT_IP_HEADER` to the header the proxy puts the player's own address in, such as `CF-Connecting-IP` behind Cloudflare. Only set it when the server can't be reached around the proxy, since anyone who can reach it directly could write the header themselves.
+The server limits wrong logins, new players and new jigsaws per address. Behind a reverse proxy or CDN every request comes from the proxy's address, so set `CLIENT_IP_HEADER` to the header the proxy puts the player's own address in, such as `CF-Connecting-IP` behind Cloudflare. Only set it when the server can't be reached around the proxy, since anyone who can reach it directly could write the header themselves.

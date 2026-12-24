@@ -202,7 +202,7 @@ export default function NewRoom({ slot }: { slot: HTMLElement | null }) {
       if (request.current !== n || player?.id !== owner || location.pathname !== paths.new) return
       const room = { cols: grid.cols, rows: grid.rows, width: full.width, height: full.height, shape, seed, longPieces: false }
       const { id } = await api.create(
-        { ...room, name: 'Jigsaw', private: hidden, pieces: scatter(room), passphrase: player.passphrase },
+        { ...room, name: 'Jigsaw', private: hidden, pieces: scatter(room), token: player.token },
         { image: full.blob, thumb: thumb.blob, preview: dataUrlBlob(renderPreview(img)) },
       )
       if (request.current === n && location.pathname === paths.new) navigate(paths.room(id), true)

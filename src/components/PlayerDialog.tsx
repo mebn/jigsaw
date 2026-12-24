@@ -47,7 +47,7 @@ export default function PlayerDialog({ p, here, owner, me, live, seen, onAccount
     setInfo(null)
     setFailed(false)
     api
-      .player(p.id, player?.passphrase)
+      .player(p.id, player?.token)
       .then((d) => {
         if (dead) return
         learnAvatars([d])
@@ -57,7 +57,7 @@ export default function PlayerDialog({ p, here, owner, me, live, seen, onAccount
     return () => {
       dead = true
     }
-  }, [p.id, player?.passphrase])
+  }, [p.id, player?.token])
 
   const others = info?.rooms.filter((r) => r.id !== roomId) || []
   // Last online: the latest of here and the jigsaws of theirs you can see.

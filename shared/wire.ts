@@ -240,7 +240,7 @@ const SCHEMA: Record<ClientMessage['type'] | ServerMessage['type'], [number, Sch
       [3, 'player', 'str'],
     ],
   ],
-  hello: [15, [[1, 'passphrase', 'str']]],
+  hello: [15, [[1, 'token', 'str']]],
   build: [16, [[1, 'build', 'str']]],
   player: [17, [[1, 'player', { one: PLAYER }]]],
   presence: [
