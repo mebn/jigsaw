@@ -461,8 +461,9 @@ button {
   display: flex;
   flex-direction: column;
   gap: 20px;
-  margin-right: -8px;
-  padding-right: 8px;
+  /* Room for the ring around a field or button with the focus, which scrolling would cut off. */
+  margin: -8px;
+  padding: 8px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -2272,7 +2273,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   padding: 0;
   border: 0;
   border-radius: 14px;
-  background: var(--hover);
+  background: transparent;
   color: inherit;
   transition: background 0.15s;
 }
@@ -2293,14 +2294,14 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   padding: 10px;
   border: 0;
   border-radius: 14px;
-  background: var(--hover);
+  background: transparent;
   color: inherit;
   text-align: left;
   transition: background 0.15s;
 }
 .you-card:hover,
 .you-settings:hover {
-  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  background: var(--hover);
 }
 .you-card > svg {
   flex: none;
@@ -2688,7 +2689,7 @@ button.basics-more {
 }
 .changelog-body {
   gap: 24px;
-  padding-bottom: 4px;
+  padding-bottom: 12px;
   line-height: 1.5;
 }
 .changelog-body section {
@@ -2852,7 +2853,9 @@ button.basics-more {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   gap: 24px;
-  margin-left: -8px;
+  /* Its panel scrolls by itself, with room of its own. */
+  margin: 0 -8px;
+  padding: 0 8px 0 0;
   overflow: hidden;
 }
 .settings-nav {
