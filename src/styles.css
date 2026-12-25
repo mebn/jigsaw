@@ -310,7 +310,31 @@ button {
   align-items: center;
   gap: 8px;
   /* As tall as the bars, so the circles line up with them. */
-  height: 46px;
+  height: 36px;
+}
+/* Bars in the header are as tall as your own circle: the buttons fill them, over their edges. */
+.float.tl,
+.gallery-head .float {
+  padding: 0;
+}
+.float.tl > .icon-btn,
+.gallery-head .float > .icon-btn {
+  margin: -1px;
+}
+/* On a narrow screen the play tools are at the bottom, as tall as the bar above them there. */
+@media (min-width: 641px) {
+  .float.tc {
+    padding: 0;
+  }
+  .float.tc .icon-btn {
+    margin-block: -1px;
+  }
+  .float.tc > :first-child {
+    margin-left: -1px;
+  }
+  .float.tc > :last-child {
+    margin-right: -1px;
+  }
 }
 /* After a few seconds without the pointer or keyboard (see Room.tsx), the controls fade away. */
 .room .float,
@@ -529,7 +553,7 @@ button {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scroll-padding-top: calc(132px + var(--notch));
+  scroll-padding-top: calc(122px + var(--notch));
   padding-bottom: calc(64px + env(safe-area-inset-bottom));
   background: var(--wall);
   outline: none;
@@ -568,8 +592,8 @@ button {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
-  /* As tall as the bars, with or without the back button. */
-  min-height: 46px;
+  /* As tall as the buttons, with or without the back button. */
+  min-height: 36px;
   pointer-events: none;
   transition: opacity 0.2s;
 }
@@ -592,7 +616,7 @@ button {
 /* Which jigsaws show, and the order button beside them, under the title. */
 .gallery-tabs {
   position: sticky;
-  top: calc(72px + var(--notch));
+  top: calc(62px + var(--notch));
   margin: 12px auto clamp(26px, 3.2vw, 52px);
   z-index: 3;
   display: flex;
@@ -606,13 +630,14 @@ button {
   content: "";
   position: absolute;
   z-index: -1;
-  top: calc(-72px - var(--notch));
+  top: calc(-62px - var(--notch));
   right: calc(50% - 50vw);
   left: calc(50% - 50vw);
-  height: calc(138px + var(--notch));
+  height: calc(128px + var(--notch));
   background: linear-gradient(var(--wall), color-mix(in srgb, var(--wall) 85%, transparent) 38%, transparent);
 }
 .gallery-tabs .tabs {
+  padding: 2px;
   pointer-events: auto;
 }
 /* The order button beside the tabs, and its menu over the page. */
@@ -1662,13 +1687,13 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   flex-wrap: wrap;
   justify-content: center;
   border-radius: 22px;
-  top: 68px;
+  top: 58px;
   left: 50%;
   align-items: center;
   transform: translateX(-50%);
 }
 :root[data-notch] .room .dev-menu {
-  top: calc(60px + var(--notch));
+  top: calc(50px + var(--notch));
 }
 .dev-label {
   padding: 0 8px 0 6px;
