@@ -13,10 +13,10 @@ import { lastRoom, roomOnce, store } from '../lib/storage.ts'
 import { navigate, paths } from '../lib/router.ts'
 import { useTimes } from '../lib/times.ts'
 import { isPlainKey, isTyping, onTable, overlays, useEscapeFallback, useOverlay } from '../lib/overlays.ts'
-import { Pencil, Picture, PodiumIcon, Rooms, Share } from '../components/icons.tsx'
+import { Pencil, Picture, PodiumIcon, Rooms, Share, User } from '../components/icons.tsx'
 import Settings from '../components/Settings.tsx'
 import type { OpenSettings } from '../components/Settings.tsx'
-import Players, { rankPlayers } from '../components/Players.tsx'
+import Players, { Dot, rankPlayers } from '../components/Players.tsx'
 import type { NameOf, Stats } from '../components/Players.tsx'
 import Podium from '../components/Podium.tsx'
 import Reactions from '../components/Reactions.tsx'
@@ -63,10 +63,10 @@ function useIdle(enabled: boolean) {
     let timer = 0
     let over = false
     let touch = false
-    const busy = () => over || touch || overlays.count() > 0 || document.querySelector('.float :focus-visible, .players :focus-visible')
+    const busy = () => over || touch || overlays.count() > 0 || document.querySelector('.float :focus-visible, .tr :focus-visible')
     const sleep: () => void = () => (busy() ? (timer = setTimeout(sleep, IDLE_MS)) : setIdle(true))
     const wake = (e: Event) => {
-      if (e.type !== 'keydown') over = !!(e.target as Element | null)?.closest?.('.float, .players')
+      if (e.type !== 'keydown') over = !!(e.target as Element | null)?.closest?.('.float, .tr')
       if ((e as PointerEvent).pointerType) touch = (e as PointerEvent).pointerType === 'touch'
       setIdle(false)
       clearTimeout(timer)
@@ -494,15 +494,13 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     return () => window.removeEventListener('keydown', key)
   }, [engine, search])
 
-  // The toolbar: all jigsaws and settings on the top left, the play tools at the top middle in one
-  // bar, in two groups split by lines, and the players on the top right.
+  // The toolbar: all jigsaws on the top left, the play tools at the top middle in one
+  // bar, in two groups split by lines, and the players on the top right, your own
+  // circle last, which opens the settings.
   const nav = (
-    <>
-      <button className="icon-btn" onClick={() => navigate(paths.rooms)} aria-label="All jigsaws" data-tip="All jigsaws">
-        <Rooms />
-      </button>
-      <Settings privateRoom={isPrivate} help openRef={openSettings} />
-    </>
+    <button className="icon-btn" onClick={() => navigate(paths.rooms)} aria-label="All jigsaws" data-tip="All jigsaws">
+      <Rooms />
+    </button>
   )
   const play = session && engine && (
     <>
@@ -586,11 +584,18 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
           {play}
         </div>
       )}
-      {engine && (
-        <div className="tr" onContextMenu={noMenu}>
+      <div className="tr" onContextMenu={noMenu}>
+        {engine && (
           <Players stats={stats} times={times} live={liveTimes} me={playerId} owner={session?.room.owner} nameOf={nameOf} online={online} seen={seen} onAccount={openAccount} />
-        </div>
-      )}
+        )}
+        <Settings
+          privateRoom={isPrivate}
+          help
+          icon={player ? <Dot p={player} here={online.has(player.id)} /> : <User />}
+          buttonClass={player ? 'player-btn' : 'icon-btn more-btn'}
+          openRef={openSettings}
+        />
+      </div>
       {menu && engine && <ContextMenu key={`${menu.kind}:${menu.id}:${menu.x}:${menu.y}`} engine={engine} at={menu} onClose={closeMenu} />}
       {basicsShown && (
         <Suspense fallback={null}>

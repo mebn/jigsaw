@@ -300,7 +300,7 @@ button {
   top: 16px;
   left: 16px;
 }
-/* The top right: the player circles (see Players.tsx). */
+/* The top right: the players, then your own circle, which opens the settings. */
 .tr {
   position: absolute;
   top: 16px;
@@ -308,14 +308,17 @@ button {
   z-index: 5;
   display: flex;
   align-items: center;
+  gap: 8px;
+  /* As tall as the bars, so the circles line up with them. */
+  height: 46px;
 }
 /* After a few seconds without the pointer or keyboard (see Room.tsx), the controls fade away. */
 .room .float,
-.room .players {
+.room .tr {
   transition: opacity 0.2s ease;
 }
 .room.idle .float,
-.room.idle .players {
+.room.idle .tr {
   opacity: 0;
   pointer-events: none;
 }
@@ -2045,9 +2048,8 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 /* ---- players (see Players.tsx and PlayerDialog.tsx) ---- */
 
 /* The first few players as circles in the header, on their own without a panel behind them, then
-   the players button for everyone. */
+   the players button for everyone. Its list opens from the right end of the whole corner (.tr). */
 .players {
-  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2077,14 +2079,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .player-dots li:nth-child(4) {
   z-index: 2;
 }
-.player-dots li:nth-child(5) {
-  z-index: 1;
-}
 .player-dots li:is(:hover, :focus-within) {
   z-index: 6;
 }
 @media (min-width: 641px) and (max-width: 720px) {
-  .player-dots li:nth-child(n + 5) {
+  .player-dots li:nth-child(n + 3) {
     display: none;
   }
 }
@@ -2191,6 +2190,26 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 .player-dot.big:not(.online) {
   border-color: var(--bg);
+}
+/* A small gear on your own circle in a jigsaw, which opens the settings. */
+.settings .player-btn {
+  position: relative;
+}
+.gear-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--fg);
+  color: var(--bg);
+}
+.settings .gear-badge svg {
+  width: 12px;
+  height: 12px;
 }
 .more-btn:hover:not(:disabled) {
   background: var(--glass-thick);

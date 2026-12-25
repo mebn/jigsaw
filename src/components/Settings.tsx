@@ -36,7 +36,8 @@ const Changelog = lazy(loadChangelog)
 const AccountPanel = lazy(() => loadAccount().then((m) => ({ default: m.AccountPanel })))
 const HelpPanel = lazy(loadHelp)
 
-// Header button that opens the settings dialog, with its panels in a list down the side:
+// Header button that opens the settings dialog: a gear, or in a jigsaw your own circle (icon, in a button
+// of buttonClass) with a small gear on it. The dialog has its panels in a list down the side:
 // general (sounds and such, then feedback, the changelog and the source link), appearance (dark mode and
 // the table's background), account, and in a jigsaw (help) how to play.
 // In development (npm run dev) general also has the dev menu switch.
@@ -50,6 +51,8 @@ export type OpenSettings = (panel: SettingsPanel) => void
 interface SettingsProps {
   privateRoom?: boolean
   help?: boolean
+  icon?: ReactNode
+  buttonClass?: string
   openRef?: RefObject<OpenSettings | null>
 }
 
@@ -87,7 +90,7 @@ function BackgroundRow({ theme, title, icon, open, onToggle }: { theme: Theme; t
   )
 }
 
-export default function Settings({ privateRoom = false, help = false, openRef }: SettingsProps) {
+export default function Settings({ privateRoom = false, help = false, icon, buttonClass = 'icon-btn', openRef }: SettingsProps) {
   const {
     theme, toggleTheme, autoHide, toggleAutoHide, sound, toggleSound,
     awayRecap, toggleAwayRecap, devMenu, toggleDevMenu, roomId,
@@ -105,6 +108,7 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
   const closeFeedback = useCallback(() => setFeedback(false), [])
   const [feedbackShown, feedbackClosing] = useLinger(feedback)
   const dark = theme === 'dark'
+  const label = icon ? 'Settings and account' : 'Settings'
   // The theme whose background is being picked.
   const [picking, setPicking] = useState<Theme | null>(null)
   const pickingToggle = (t: Theme) => () => setPicking((p) => (p === t ? null : t))
@@ -151,15 +155,20 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
   return (
     <span className="settings">
       <button
-        className={`icon-btn${panel ? ' on' : ''}`}
+        className={`${buttonClass}${panel ? ' on' : ''}`}
         onClick={() => setPanel((p) => (p ? null : 'general'))}
-        aria-label="Settings"
+        aria-label={label}
         aria-haspopup="dialog"
         aria-keyshortcuts="Escape"
-        data-tip="Settings"
+        data-tip={label}
         data-key="Esc"
       >
-        <Gear />
+        {icon ?? <Gear />}
+        {icon && (
+          <span className="gear-badge">
+            <Gear />
+          </span>
+        )}
       </button>
       {shown && (
         <Dialog title="Settings" className="settings-dialog" bodyClass="settings-body" onClose={close} closing={closing} onKey={helpKey}>
