@@ -17,7 +17,7 @@ export default function Feedback({ onClose, closing }: { onClose: () => void; cl
     if (!text.trim() || state === 'sending') return
     setState('sending')
     try {
-      await api.feedback(text.trim(), player?.passphrase, roomId)
+      await api.feedback(text.trim(), player?.token, roomId)
       onClose()
     } catch {
       setState('failed')

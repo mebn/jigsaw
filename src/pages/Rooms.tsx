@@ -109,7 +109,7 @@ export default function Gallery({ here, closing, newOpen, cache }: GalleryProps)
   const { loading, failed, shown, sections, more, reload, drop } = useRoomLists(
     LISTS[tab],
     sort,
-    player?.passphrase,
+    player?.token,
     cache,
   );
 
@@ -129,7 +129,7 @@ export default function Gallery({ here, closing, newOpen, cache }: GalleryProps)
   const remove = async (room: RoomSummary) => {
     setDoomed(null);
     try {
-      await api.remove(room.id, player?.passphrase);
+      await api.remove(room.id, player?.token);
     } catch {
       return reload();
     }

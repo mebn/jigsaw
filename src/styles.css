@@ -3019,32 +3019,6 @@ button.link {
 button.link:hover {
   color: var(--fg);
 }
-.passphrase {
-  display: block;
-  margin-bottom: -6px;
-  font-size: 0;
-  line-height: 0;
-}
-.passphrase .word {
-  display: inline-block;
-  margin: 0 6px 6px 0;
-  vertical-align: middle;
-  padding: 6px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--field);
-  font:
-    500 15px/1.2 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-}
-.passphrase .copy-btn {
-  width: 32px;
-  height: 32px;
-  margin-bottom: 6px;
-  vertical-align: middle;
-}
 .secondary.small {
   height: 32px;
   padding: 0 12px;

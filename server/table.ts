@@ -302,7 +302,7 @@ export function createTable({ prepare, tx }: Db, hub: Hub, players: Players) {
     // What a player makes is theirs, whoever the page says it's by. (A change to something already
     // there keeps its author.)
     const author = ws.player?.id || ''
-    if (m.type === 'hello') return hub.setPlayer(roomId, ws, players.whoIs(m.passphrase, ws.ip))
+    if (m.type === 'hello') return hub.setPlayer(roomId, ws, players.whoIs(m.token, ws.ip))
     // Guests only watch: changing what's on the table takes a logged in player, as the pages ask
     // for before anything can be touched.
     if (!ws.player && CHANGES.has(String(m.type))) return

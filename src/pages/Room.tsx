@@ -123,8 +123,8 @@ interface RoomProps {
 
 export default function Room({ id, leaving = false, arriving = false, onArrived }: RoomProps) {
   const { name, player, playerId, theme, background, autoHide, awayRecap, ensureName, devMenu } = useApp()
-  const passphrase = useRef(player?.passphrase ?? null)
-  passphrase.current = player?.passphrase ?? null
+  const token = useRef(player?.token ?? null)
+  token.current = player?.token ?? null
   // Player names by id. Names aren't unique, so everything is stored by player id and looked up here.
   const names = useRef(new Map<string, string>())
   const [namesVer, setNamesVer] = useState(0)
@@ -263,7 +263,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     }
     let loaded!: (room: RoomDetails) => void
     const first = new Promise<RoomDetails>((resolve) => { loaded = resolve })
-    const sock = openRoomSocket(id, () => passphrase.current, (room) => {
+    const sock = openRoomSocket(id, () => token.current, (room) => {
       latest = room
       if (!ready) return loaded(room)
       sync(room)
@@ -346,9 +346,9 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         if (e.isComplete()) celebrated.mark()
         // A jigsaw from before link previews gets one when its maker opens it (anyone logged in, when
         // it has no maker). Private ones never show theirs, see sharing() in server/rooms.ts.
-        const mine = passphrase.current && (!room.owner || room.owner === playerId)
+        const mine = token.current && (!room.owner || room.owner === playerId)
         if (!room.preview && !room.private && mine)
-          setTimeout(() => !dead && passphrase.current && api.preview(id, passphrase.current, renderPreview(image)).catch(() => {}), 1000)
+          setTimeout(() => !dead && token.current && api.preview(id, token.current, renderPreview(image)).catch(() => {}), 1000)
         setSession({ engine: e, sock, room: latest ?? room })
         if (room.newPieces?.length) setRecap(room.newPieces)
         // Pieces left out of line in their group (see Engine.repair) are put right, now that it can say so.
@@ -385,13 +385,13 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   useEffect(() => {
     if (session) session.sock.resume(session.room)
   }, [session])
-  const passphraseNow = player?.passphrase
-  useEffect(() => sock?.hello(), [sock, passphraseNow])
+  const tokenNow = player?.token
+  useEffect(() => sock?.hello(), [sock, tokenNow])
   // Opening a private jigsaw's link (or logging in while here) adds it to this player's list.
   const isPrivate = !!session?.room.private
   useEffect(() => {
-    if (isPrivate && player?.passphrase) api.join(id, player.passphrase).catch(() => {})
-  }, [id, isPrivate, player?.passphrase])
+    if (isPrivate && player?.token) api.join(id, player.token).catch(() => {})
+  }, [id, isPrivate, player?.token])
 
   useEffect(() => {
     engine?.setColors(readColors())

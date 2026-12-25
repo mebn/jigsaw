@@ -34,8 +34,8 @@ export function usePath() {
 }
 
 // Tidies the address the app was opened at, and returns the login it carried, if any: old links used
-// the hash (/#/r/<id>), and links from the phone QR code carry a login (/r/<id>#login=<passphrase>),
-// which is taken off the address.
+// the hash (/#/r/<id>), and links from the phone QR code carry a login (/r/<id>#login=<token>),
+// which is taken off the address. Links from when that was a passphrase, with spaces, no longer log in.
 export function takeLinkLogin() {
   if (/^#\/(?![\\/])/.test(window.location.hash)) window.history.replaceState(null, '', window.location.hash.slice(1))
   // The jigsaws page used to have whole lists of its own under /home.
@@ -44,7 +44,8 @@ export function takeLinkLogin() {
   if (!m) return null
   window.history.replaceState(null, '', window.location.pathname + window.location.search)
   try {
-    return decodeURIComponent(m[1])
+    const token = decodeURIComponent(m[1])
+    return /^[a-z]+$/.test(token) ? token : null
   } catch {
     return null
   }
