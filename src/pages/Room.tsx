@@ -13,7 +13,7 @@ import { lastRoom, roomOnce, store } from '../lib/storage.ts'
 import { navigate, paths } from '../lib/router.ts'
 import { useTimes } from '../lib/times.ts'
 import { isPlainKey, isTyping, onTable, overlays, useEscapeFallback, useOverlay } from '../lib/overlays.ts'
-import { Pencil, Picture, PodiumIcon, Rooms, Share, User } from '../components/icons.tsx'
+import { Home, Pencil, Picture, PodiumIcon, Share, User } from '../components/icons.tsx'
 import Settings from '../components/Settings.tsx'
 import type { OpenSettings } from '../components/Settings.tsx'
 import Players, { Dot, rankPlayers } from '../components/Players.tsx'
@@ -499,7 +499,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   // circle last, which opens the settings.
   const nav = (
     <button className="icon-btn" onClick={() => navigate(paths.rooms)} aria-label="All jigsaws" data-tip="All jigsaws">
-      <Rooms />
+      <Home />
     </button>
   )
   const play = session && engine && (
