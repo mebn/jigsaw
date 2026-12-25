@@ -39,7 +39,7 @@ const HelpPanel = lazy(loadHelp)
 
 // Header button for the settings: a gear that opens the dialog, or with icon your own circle (icon, in
 // a button of buttonClass) with a small gear on it, which opens a menu: a card with your picture and name
-// that goes to your account, then the other panels. The dialog has its panels in a list down the side:
+// that goes to your account (or the login window when not logged in), then the other panels. The dialog has its panels in a list down the side:
 // general (sounds and such, then feedback, the changelog and the source link), appearance (dark mode and
 // the table's background), account, and in a jigsaw (help) how to play.
 // In development (npm run dev) general also has the dev menu switch.
@@ -95,7 +95,7 @@ function BackgroundRow({ theme, title, icon, open, onToggle }: { theme: Theme; t
 export default function Settings({ privateRoom = false, help = false, icon, buttonClass = 'icon-btn', openRef }: SettingsProps) {
   const {
     name, theme, toggleTheme, autoHide, toggleAutoHide, sound, toggleSound,
-    awayRecap, toggleAwayRecap, devMenu, toggleDevMenu, roomId,
+    awayRecap, toggleAwayRecap, devMenu, toggleDevMenu, roomId, openLogin,
   } = useApp()
   const [sharing, setSharing] = useState(false)
   const closeSharing = useCallback(() => setSharing(false), [])
@@ -194,7 +194,7 @@ export default function Settings({ privateRoom = false, help = false, icon, butt
       </button>
       {menuShown && (
         <div ref={menuBox} className={`players-menu you-menu${menuClosing ? ' closing' : ''}`} role="group" aria-label={label} tabIndex={-1}>
-          <button className="you-card" onClick={() => pick('account')}>
+          <button className="you-card" onClick={() => (name ? pick('account') : (setMenu(false), openLogin()))}>
             {icon}
             <span className="you-who">
               <span className="you-name">{name ?? 'Not logged in'}</span>
