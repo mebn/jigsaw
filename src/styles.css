@@ -326,8 +326,15 @@ button {
   .float.tc {
     padding: 0;
   }
-  .float.tc .icon-btn {
+  /* The fill of one that's on or under the pointer stays clear of the bar's edge; the see-through border
+     around it still takes clicks. */
+  .room .float.tc .icon-btn {
     margin-block: -1px;
+    border: 4px solid transparent;
+    background-clip: padding-box;
+  }
+  .room .float.tc .icon-btn.split-arrow {
+    border-inline-width: 1px;
   }
   .float.tc > :first-child {
     margin-left: -1px;
