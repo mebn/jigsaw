@@ -2,7 +2,7 @@
 
 ## 25 December 2026
 
-- In a jigsaw, Settings now opens from your own circle at the top right.
+- In a jigsaw, your own circle at the top right now opens a menu with your account and settings.
 
 ## 24 December 2026
 
