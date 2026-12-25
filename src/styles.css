@@ -3583,8 +3583,15 @@ button.link:hover {
   border-bottom: 1px solid var(--line);
 }
 .context-menu .ref-look {
-  grid-template-columns: auto 1fr 3.5ch;
+  grid-template-columns: auto minmax(0, 1fr) 5ch;
   align-items: center;
+  /* In line with the items under it. */
+  padding-inline: 10px;
+}
+/* As narrow as the menu leaves it, rather than a slider's usual width. */
+.context-menu .ref-look input {
+  min-width: 0;
+  width: 100%;
 }
 .context-menu .ref-pct {
   color: var(--muted);
