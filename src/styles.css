@@ -2248,7 +2248,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .tr .settings {
   position: static;
 }
-.you-menu {
+.players-menu.you-menu {
   width: 320px;
   max-width: calc(100vw - 24px);
   max-height: min(480px, calc(100dvh - 90px));
@@ -3857,4 +3857,74 @@ button.link:hover {
   font-size: 14px;
   line-height: 1.5;
   text-align: center;
+}
+
+/* ---- smooth corners ---- */
+
+/* The windows, the menu under your own circle and what's in them have smooth (G2) corners: the curve eases
+   in from the straight edge instead of starting at once, as a circle's does. They start further out to look
+   as round as the circles they replace, which other browsers keep. The glass's rim follows them (see
+   lib/glass.ts). Last in here, so it goes over the sizes above. */
+@supports (corner-shape: squircle) {
+  .modal,
+  .players-menu.you-menu,
+  .player-card,
+  .you-card,
+  .you-settings,
+  .players-row,
+  .text,
+  .toggle,
+  .stage,
+  .shape,
+  .count-num,
+  .settings-row,
+  .color-reset,
+  .color-shades,
+  .qr,
+  .share-preview,
+  .room-info-pic,
+  .modal .art-pic,
+  .search-item {
+    corner-shape: squircle;
+  }
+  .modal {
+    border-radius: 44px;
+  }
+  .stage {
+    border-radius: 38px;
+  }
+  .players-menu.you-menu {
+    border-radius: 36px;
+  }
+  .player-card {
+    border-radius: 32px;
+  }
+  /* The menu's less its padding, so they run alongside. */
+  .you-card,
+  .you-settings,
+  .share-preview {
+    border-radius: 28px;
+  }
+  .toggle {
+    border-radius: 25px;
+  }
+  .text,
+  .shape {
+    border-radius: 22px;
+  }
+  .players-row {
+    border-radius: 20px;
+  }
+  .settings-row,
+  .color-reset,
+  .color-shades,
+  .room-info-pic,
+  .modal .art-pic,
+  .search-item {
+    border-radius: 16px;
+  }
+  .count-num,
+  .qr {
+    border-radius: 13px;
+  }
 }
