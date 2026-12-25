@@ -13,10 +13,9 @@ import { lastRoom, roomOnce, store } from '../lib/storage.ts'
 import { navigate, paths } from '../lib/router.ts'
 import { useTimes } from '../lib/times.ts'
 import { isPlainKey, isTyping, onTable, overlays, useEscapeFallback, useOverlay } from '../lib/overlays.ts'
-import { Home, Pencil, Picture, PodiumIcon, Share, User } from '../components/icons.tsx'
-import Settings from '../components/Settings.tsx'
+import { Home, Pencil, Picture, PodiumIcon, Share } from '../components/icons.tsx'
 import type { OpenSettings } from '../components/Settings.tsx'
-import Players, { Dot, rankPlayers } from '../components/Players.tsx'
+import Players, { rankPlayers } from '../components/Players.tsx'
 import type { NameOf, Stats } from '../components/Players.tsx'
 import Podium from '../components/Podium.tsx'
 import Reactions from '../components/Reactions.tsx'
@@ -153,7 +152,6 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   const [online, setOnline] = useState(() => new Set<string>())
   const [seen, setSeen] = useState<Record<string, number>>({})
   const openSettings = useRef<OpenSettings | null>(null)
-  const openAccount = useCallback(() => openSettings.current?.('account'), [])
   // The basic controls show by themselves the first time this player opens each jigsaw, once it has
   // arrived; H there opens how to play with all of them.
   const [basics, setBasics] = useState(false)
@@ -496,7 +494,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
 
   // The toolbar: all jigsaws on the top left, the play tools at the top middle in one
   // bar, in two groups split by lines, and the players on the top right, your own
-  // circle last, which opens the settings.
+  // circle last, which opens a menu with everyone and the settings.
   const nav = (
     <button className="icon-btn" onClick={() => navigate(paths.rooms)} aria-label="All jigsaws" data-tip="All jigsaws">
       <Home />
@@ -585,15 +583,17 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         </div>
       )}
       <div className="tr" onContextMenu={noMenu}>
-        {engine && (
-          <Players stats={stats} times={times} live={liveTimes} me={playerId} owner={session?.room.owner} nameOf={nameOf} online={online} seen={seen} onAccount={openAccount} />
-        )}
-        <Settings
+        <Players
+          ready={!!engine}
+          stats={stats}
+          times={times}
+          live={liveTimes}
+          owner={session?.room.owner}
+          nameOf={nameOf}
+          online={online}
+          seen={seen}
           privateRoom={isPrivate}
-          help
-          icon={player ? <Dot p={player} here={online.has(player.id)} /> : <User />}
-          buttonClass={player ? 'player-btn' : 'icon-btn more-btn'}
-          openRef={openSettings}
+          openSettings={openSettings}
         />
       </div>
       {menu && engine && <ContextMenu key={`${menu.kind}:${menu.id}:${menu.x}:${menu.y}`} engine={engine} at={menu} onClose={closeMenu} />}

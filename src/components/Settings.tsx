@@ -39,7 +39,8 @@ const HelpPanel = lazy(loadHelp)
 
 // Header button for the settings: a gear that opens the dialog, or with icon your own circle (icon, in
 // a button of buttonClass) with a small gear on it, which opens a menu: a card with your picture and name
-// that goes to your account (or the login window when not logged in), then the other panels. The dialog has its panels in a list down the side:
+// that goes to your account (or the login window when not logged in), a button for the settings beside it,
+// and under them children, given a function that closes the menu (the players, see Players). The dialog has its panels in a list down the side:
 // general (sounds and such, then feedback, the changelog and the source link), appearance (dark mode and
 // the table's background), account, and in a jigsaw (help) how to play.
 // In development (npm run dev) general also has the dev menu switch.
@@ -55,6 +56,8 @@ interface SettingsProps {
   help?: boolean
   icon?: ReactNode
   buttonClass?: string
+  label?: string
+  children?: (close: () => void) => ReactNode
   openRef?: RefObject<OpenSettings | null>
 }
 
@@ -92,7 +95,7 @@ function BackgroundRow({ theme, title, icon, open, onToggle }: { theme: Theme; t
   )
 }
 
-export default function Settings({ privateRoom = false, help = false, icon, buttonClass = 'icon-btn', openRef }: SettingsProps) {
+export default function Settings({ privateRoom = false, help = false, icon, buttonClass = 'icon-btn', label = icon ? 'Settings and account' : 'Settings', openRef, children }: SettingsProps) {
   const {
     name, theme, toggleTheme, autoHide, toggleAutoHide, sound, toggleSound,
     awayRecap, toggleAwayRecap, devMenu, toggleDevMenu, roomId, openLogin,
@@ -120,7 +123,6 @@ export default function Settings({ privateRoom = false, help = false, icon, butt
   const closeFeedback = useCallback(() => setFeedback(false), [])
   const [feedbackShown, feedbackClosing] = useLinger(feedback)
   const dark = theme === 'dark'
-  const label = icon ? 'Settings and account' : 'Settings'
   // The theme whose background is being picked.
   const [picking, setPicking] = useState<Theme | null>(null)
   const pickingToggle = (t: Theme) => () => setPicking((p) => (p === t ? null : t))
@@ -194,21 +196,20 @@ export default function Settings({ privateRoom = false, help = false, icon, butt
       </button>
       {menuShown && (
         <div ref={menuBox} className={`players-menu you-menu${menuClosing ? ' closing' : ''}`} role="group" aria-label={label} tabIndex={-1}>
-          <button className="you-card" onClick={() => (name ? pick('account') : (setMenu(false), openLogin()))}>
-            {icon}
-            <span className="you-who">
-              <span className="you-name">{name ?? 'Not logged in'}</span>
-              <span className="you-sub">{name ? 'Account' : 'Log in or sign up'}</span>
-            </span>
-            <Chevron />
-          </button>
-          {panels.filter((p) => p.key !== 'account').map((p) => (
-            <button key={p.key} className="settings-row" aria-keyshortcuts={p.shortcut} onClick={() => pick(p.key)}>
-              {p.icon}
-              <span>{p.title}</span>
-              {p.shortcut && <kbd className="settings-key">{p.shortcut}</kbd>}
+          <div className="you-row">
+            <button className="you-card" onClick={() => (name ? pick('account') : (setMenu(false), openLogin()))}>
+              {icon}
+              <span className="you-who">
+                <span className="you-name">{name ?? 'Not logged in'}</span>
+                <span className="you-sub">{name ? 'Account' : 'Log in or sign up'}</span>
+              </span>
+              <Chevron />
             </button>
-          ))}
+            <button className="you-settings" onClick={() => pick('general')} aria-label="Settings" data-tip="Settings">
+              <Gear />
+            </button>
+          </div>
+          {children?.(() => setMenu(false))}
         </div>
       )}
       {shown && (

@@ -1,15 +1,18 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useAvatar } from '../lib/avatars.ts'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { useApp } from '../lib/app.ts'
 import { cursorColor } from '../lib/colors.ts'
 import { formatTime, plural, timeAgo } from '../lib/format.ts'
 import { useLinger } from '../lib/linger.ts'
-import { Clock, Crown, Piece, Users } from './icons.tsx'
+import { Clock, Crown, Piece, User } from './icons.tsx'
 import PlayerDialog from './PlayerDialog.tsx'
-import { useMenu } from '../lib/overlays.ts'
+import Settings from './Settings.tsx'
+import type { OpenSettings } from './Settings.tsx'
 import type { LiveTimes, Times } from '../lib/times.ts'
 
-// At most this many circles in the header, besides your own; everyone is in the menu behind the players button.
+// At most this many circles in the header, besides your own; everyone is in the menu under it.
 const SHOWN = 4
 // How long the pointer rests on a circle before its card shows (ms).
 const HOVER_MS = 250
@@ -147,28 +150,130 @@ function HoverCard({ p, here, seen, owner, me, live, at }: HoverCardProps) {
   )
 }
 
-// The players in the header: the others here now as circles, by rank. Your own circle comes after them,
-// as the button for the settings (see Room). The players button opens a list of
-// everyone, here now and away, and a circle or a name opens that player's window.
+// Everyone in the jigsaw, here now and away, under the time they spent together. Resting on a row shows
+// that player's card beside the list, and a click opens their window.
+interface PlayersListProps {
+  here: RankedPlayer[]
+  away: RankedPlayer[]
+  live?: LiveTimes
+  me: string | null | undefined
+  owner: string | null | undefined
+  seen: Record<string, number>
+  onPick: (p: RankedPlayer) => void
+}
+
+function PlayersList({ here, away, live, me, owner, seen, onPick }: PlayersListProps) {
+  const list = [...here, ...away]
+  const timer = useRef(0)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  // The card is placed in the window, since the list scrolls: to the left of it, level with the row.
+  const [hover, setHover] = useState<{ id: string; at: { top: number; right: number } } | null>(null)
+  const show = (p: RankedPlayer, row: HTMLElement) => {
+    clearTimeout(timer.current)
+    const r = row.getBoundingClientRect()
+    const menu = row.closest('.players-menu')!.getBoundingClientRect()
+    const at = { top: Math.max(8, r.top - 6), right: window.innerWidth - menu.left + 12 }
+    if (hover) setHover({ id: p.id, at })
+    else timer.current = setTimeout(() => setHover({ id: p.id, at }), HOVER_MS)
+  }
+  const hide = () => {
+    clearTimeout(timer.current)
+    setHover(null)
+  }
+  const hovered = hover && list.find((p) => p.id === hover.id)
+
+  return (
+    <>
+      <p className="players-total" title="Time spent by all players together">
+        <Clock />
+        Total time{' '}
+        {live ? <LiveTime live={live} ids={list.map((p) => p.id)} /> : formatTime(list.reduce((t, p) => t + p.seconds, 0))}
+      </p>
+      <div className="players-list" onScroll={hide}>
+        {(
+          [
+            ['Here now', here, true],
+            ['Away', away, false],
+          ] as const
+        ).map(
+          ([title, group, isHere]) =>
+            group.length > 0 && (
+              <section key={title}>
+                <h2 className="label">
+                  {title}
+                  <span className="n">{group.length}</span>
+                </h2>
+                {group.map((p) => (
+                  <button
+                    key={p.id}
+                    className={`players-row${p.id === me ? ' me' : ''}`}
+                    onClick={() => {
+                      hide()
+                      onPick(p)
+                    }}
+                    onPointerEnter={(e) => e.pointerType === 'mouse' && show(p, e.currentTarget)}
+                    onPointerLeave={hide}
+                    onFocus={(e) => e.target.matches(':focus-visible') && show(p, e.currentTarget)}
+                    onBlur={hide}
+                  >
+                    <Dot p={p} here={isHere} />
+                    <span className="pname">
+                      {p.name}
+                      {p.id === me && <span className="you-label"> you</span>}
+                      {p.id === owner && (
+                        <span className="powner">
+                          <Crown />
+                        </span>
+                      )}
+                    </span>
+                    <span className="pstat">
+                      <Piece />
+                      {p.connections}
+                    </span>
+                    <span className="pstat ptime">
+                      <Clock />
+                      <Spent p={p} live={live} />
+                    </span>
+                  </button>
+                ))}
+              </section>
+            ),
+        )}
+      </div>
+      {hover &&
+        hovered &&
+        // On the page itself, since the menu would cut it off.
+        createPortal(
+          <HoverCard p={hovered} here={here.includes(hovered)} seen={seen[hovered.id]} owner={owner} me={me} live={live} at={hover.at} />,
+          document.body,
+        )}
+    </>
+  )
+}
+
+// The players in the header: the others here now as circles, by rank, then your own circle. It opens a menu
+// with your account, the settings and everyone in the jigsaw (see Settings). A circle or a name opens that
+// player's window.
 // owner is the id of the player who made the jigsaw, online a Set of the player ids here now.
-// seen is when each player was last here (ms by id). onAccount opens your account (in the settings).
+// seen is when each player was last here (ms by id). Until the jigsaw is ready, only your own circle shows.
 interface PlayersProps {
+  ready: boolean
   stats: Stats
   times: Times
   // Everyone's time, counting up while they play (see useTimes): times only has it as last saved.
   live?: LiveTimes
-  me: string | null | undefined
   owner: string | null | undefined
   nameOf: NameOf
   online: Set<string>
   seen?: Record<string, number>
-  onAccount?: () => void
+  privateRoom: boolean
+  openSettings: RefObject<OpenSettings | null>
 }
 
 // Kept as it is while the room draws again for something else.
-export default memo(function Players({ stats, times, live, me, owner, nameOf, online, seen = NONE, onAccount }: PlayersProps) {
-  const [open, setOpen] = useState(false)
-  const [menuShown, menuClosing] = useLinger(open)
+export default memo(function Players({ ready, stats, times, live, owner, nameOf, online, seen = NONE, privateRoom, openSettings }: PlayersProps) {
+  const { player } = useApp()
+  const me = player?.id
   const [hover, setHover] = useState<string | null>(null)
   const [profile, setProfile] = useState<RankedPlayer | null>(null)
   const [profileShown, profileClosing] = useLinger(profile)
@@ -176,24 +281,20 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
   // Your own window has a button to your account.
   const openAccount = useCallback(() => {
     setProfile(null)
-    onAccount?.()
-  }, [onAccount])
-  const wrap = useRef<HTMLDivElement>(null)
+    openSettings.current?.('account')
+  }, [openSettings])
   const timer = useRef(0)
-  const ranked = rankPlayers({ stats, times, nameOf })
-  for (const id of online) {
-    if (!ranked.some((p) => p.id === id)) ranked.push({ id, name: nameOf(id), connections: 0, seconds: 0 })
+  const ranked = ready ? rankPlayers({ stats, times, nameOf }) : []
+  if (ready) {
+    for (const id of online) {
+      if (!ranked.some((p) => p.id === id)) ranked.push({ id, name: nameOf(id), connections: 0, seconds: 0 })
+    }
   }
   // You come first among those here.
   const here = ranked.filter((p) => online.has(p.id)).sort((a, b) => Number(b.id === me) - Number(a.id === me))
   const away = ranked.filter((p) => !online.has(p.id))
-  const list = [...here, ...away]
   const shown = here.filter((p) => p.id !== me).slice(0, SHOWN)
 
-  useEffect(() => {
-    if (!list.length) setOpen(false)
-  }, [list.length, open])
-  useMenu(open && !!list.length, () => setOpen(false), [wrap], { closeOnScroll: false })
   useEffect(() => () => clearTimeout(timer.current), [])
 
   const show = (id: string, now = false) => {
@@ -205,37 +306,15 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
     clearTimeout(timer.current)
     setHover(null)
   }
-  // The card beside a row of the players list, which scrolls, so it's placed in the window: to the
-  // left of the list, level with the row.
-  const [rowHover, setRowHover] = useState<{ p: RankedPlayer; at: { top: number; right: number } } | null>(null)
-  const showRow = (p: RankedPlayer, row: HTMLElement) => {
-    clearTimeout(timer.current)
-    const r = row.getBoundingClientRect()
-    const menu = row.closest('.players-menu')!.getBoundingClientRect()
-    const at = { top: Math.max(8, r.top - 6), right: window.innerWidth - menu.left + 12 }
-    if (rowHover) setRowHover({ p, at })
-    else timer.current = setTimeout(() => setRowHover({ p, at }), HOVER_MS)
-  }
-  const hideRow = () => {
-    clearTimeout(timer.current)
-    setRowHover(null)
-  }
-  useEffect(() => {
-    if (!open) hideRow()
-  }, [open])
   const openProfile = (p: RankedPlayer) => {
     hide()
-    hideRow()
-    setOpen(false)
     setProfile(p)
   }
   // The window keeps up with the player's numbers here while it's open.
-  const current = profileShown && (list.find((p) => p.id === profileShown.id) || profileShown)
+  const current = profileShown && (ranked.find((p) => p.id === profileShown.id) || profileShown)
 
-
-  if (!list.length) return null
   return (
-    <div className="players" ref={wrap}>
+    <>
       {shown.length > 0 && (
         <ul className="player-dots" aria-label="Other players here now">
           {shown.map((p) => (
@@ -251,88 +330,36 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
               >
                 <Dot p={p} here />
               </button>
-              {hover === p.id && !open && <HoverCard p={p} here seen={seen[p.id]} owner={owner} me={me} live={live} />}
+              {hover === p.id && <HoverCard p={p} here seen={seen[p.id]} owner={owner} me={me} live={live} />}
             </li>
           ))}
         </ul>
       )}
-      <button
-        className={`icon-btn more-btn${open ? ' on' : ''}`}
-        onClick={() => setOpen((o) => !o)}
-        aria-label="All players"
-        aria-expanded={open}
-        data-tip={`All players (${list.length})`}
+      <Settings
+        privateRoom={privateRoom}
+        help
+        icon={player ? <Dot p={player} here={online.has(player.id)} /> : <User />}
+        buttonClass={player ? 'player-btn' : 'icon-btn more-btn'}
+        label="Players and settings"
+        openRef={openSettings}
       >
-        <Users />
-      </button>
-      {menuShown && (
-        <div className={`players-menu${menuClosing ? ' closing' : ''}`}>
-          <p className="players-total" title="Time spent by all players together">
-            <Clock />
-            Total time{' '}
-            {live ? <LiveTime live={live} ids={list.map((p) => p.id)} /> : formatTime(list.reduce((t, p) => t + p.seconds, 0))}
-          </p>
-          <div className="players-list" onScroll={hideRow}>
-            {(
-              [
-                ['Here now', here],
-                ['Away', away],
-              ] as const
-            ).map(
-              ([title, group]) =>
-                group.length > 0 && (
-                  <section key={title}>
-                    <h2 className="label">
-                      {title}
-                      <span className="n">{group.length}</span>
-                    </h2>
-                    {group.map((p) => (
-                      <button
-                        key={p.id}
-                        className={`players-row${p.id === me ? ' me' : ''}`}
-                        onClick={() => openProfile(p)}
-                        onPointerEnter={(e) => e.pointerType === 'mouse' && showRow(p, e.currentTarget)}
-                        onPointerLeave={hideRow}
-                        onFocus={(e) => e.target.matches(':focus-visible') && showRow(p, e.currentTarget)}
-                        onBlur={hideRow}
-                      >
-                        <Dot p={p} here={online.has(p.id)} />
-                        <span className="pname">
-                          {p.name}
-                          {p.id === me && <span className="you-label"> you</span>}
-                          {p.id === owner && (
-                            <span className="powner">
-                              <Crown />
-                            </span>
-                          )}
-                        </span>
-                        <span className="pstat">
-                          <Piece />
-                          {p.connections}
-                        </span>
-                        <span className="pstat ptime">
-                          <Clock />
-                          <Spent p={p} live={live} />
-                        </span>
-                      </button>
-                    ))}
-                  </section>
-                ),
-            )}
-          </div>
-        </div>
-      )}
-      {open && rowHover && (
-        <HoverCard
-          p={list.find((p) => p.id === rowHover.p.id) ?? rowHover.p}
-          here={online.has(rowHover.p.id)}
-          seen={seen[rowHover.p.id]}
-          owner={owner}
-          me={me}
-          live={live}
-          at={rowHover.at}
-        />
-      )}
+        {(close) =>
+          ranked.length > 0 && (
+            <PlayersList
+              here={here}
+              away={away}
+              live={live}
+              me={me}
+              owner={owner}
+              seen={seen}
+              onPick={(p) => {
+                close()
+                openProfile(p)
+              }}
+            />
+          )
+        }
+      </Settings>
       {current && (
         <PlayerDialog
           p={current}
@@ -346,6 +373,6 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
           closing={profileClosing}
         />
       )}
-    </div>
+    </>
   )
 })

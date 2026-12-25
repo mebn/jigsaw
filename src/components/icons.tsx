@@ -91,14 +91,6 @@ export const Trash = (p: IconProps) => (
   </Svg>
 )
 
-export const Users = (p: IconProps) => (
-  <Svg {...p}>
-    <circle cx="9" cy="8.5" r="3" />
-    <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
-    <path d="M15.5 5.8a3 3 0 0 1 0 5.4M17.5 14.2A5.5 5.5 0 0 1 20.5 19" />
-  </Svg>
-)
-
 export const User = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="12" cy="8.5" r="3.5" />

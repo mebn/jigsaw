@@ -300,7 +300,7 @@ button {
   top: 16px;
   left: 16px;
 }
-/* The top right: the players, then your own circle, which opens the settings. */
+/* The top right: the others here, then your own circle, which opens the menu of everyone and the settings. */
 .tr {
   position: absolute;
   top: 16px;
@@ -2086,12 +2086,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 /* ---- players (see Players.tsx and PlayerDialog.tsx) ---- */
 
 /* The first few players as circles in the header, on their own without a panel behind them, then
-   the players button for everyone. Its list opens from the right end of the whole corner (.tr). */
-.players {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
+   your own. */
 .player-dots {
   display: flex;
   margin: 0;
@@ -2229,7 +2224,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .player-dot.big:not(.online) {
   border-color: var(--bg);
 }
-/* A small gear on your own circle, which opens the settings. */
+/* A small gear on your own circle, which opens the menu under it. */
 .settings .player-btn {
   position: relative;
 }
@@ -2249,20 +2244,52 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   width: 12px;
   height: 12px;
 }
-/* The menu under your own circle: your card, then the settings. It opens from the right end of the corner. */
+/* The menu under your own circle: your card and the settings, then in a jigsaw everyone in it. */
 .tr .settings {
   position: static;
 }
 .you-menu {
-  width: 260px;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  max-height: min(480px, calc(100dvh - 90px));
   padding: 8px;
   outline: none;
 }
+.you-row {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.you-row + .players-total {
+  margin-top: 14px;
+}
+/* The settings, as tall as your card. */
+.you-settings {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: var(--hover);
+  color: inherit;
+  transition: background 0.15s;
+}
+.you-settings svg {
+  width: 20px;
+  height: 20px;
+}
+/* The menu covers the cards under the circles. */
+.tr:has(.you-menu) .player-dots .player-card {
+  display: none;
+}
 .you-card {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 12px;
-  margin-bottom: 6px;
+  min-width: 0;
   padding: 10px;
   border: 0;
   border-radius: 14px;
@@ -2271,7 +2298,8 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   text-align: left;
   transition: background 0.15s;
 }
-.you-card:hover {
+.you-card:hover,
+.you-settings:hover {
   background: color-mix(in srgb, var(--fg) 12%, transparent);
 }
 .you-card > svg {
@@ -2382,7 +2410,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   background: #30a46c;
 }
 
-/* Everyone, under the players button. */
+/* The menu under your own circle, with everyone in it. */
 .players-menu {
   position: absolute;
   top: calc(100% + 8px);

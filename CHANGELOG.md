@@ -2,7 +2,7 @@
 
 ## 25 December 2026
 
-- Your own circle at the top right now opens a menu with your account and settings.
+- Your own circle at the top right now opens one menu with your account, settings and all players.
 
 ## 24 December 2026
 
