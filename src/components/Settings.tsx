@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { useApp } from '../lib/app.ts'
 import type { Theme } from '../lib/app.ts'
 import { BACKGROUNDS, PRESETS } from '../lib/background.ts'
 import {
   Changelog as ChangelogIcon,
+  Chevron,
   Clock,
   External,
   Gear,
@@ -26,7 +27,7 @@ import Feedback from './Feedback.tsx'
 import Dialog from './Dialog.tsx'
 import { useLinger } from '../lib/linger.ts'
 import PrivateRoom from './PrivateRoom.tsx'
-import { isPlainKey, useEscapeFallback } from '../lib/overlays.ts'
+import { isPlainKey, useEscapeFallback, useMenu } from '../lib/overlays.ts'
 
 // The panels and windows behind it, loaded when the dialog first opens.
 const loadChangelog = () => import('./Changelog.tsx')
@@ -36,7 +37,9 @@ const Changelog = lazy(loadChangelog)
 const AccountPanel = lazy(() => loadAccount().then((m) => ({ default: m.AccountPanel })))
 const HelpPanel = lazy(loadHelp)
 
-// Header button that opens the settings dialog, with its panels in a list down the side:
+// Header button for the settings: a gear that opens the dialog, or in a jigsaw your own circle (icon, in
+// a button of buttonClass) with a small gear on it, which opens a menu: a card with your picture and name
+// that goes to your account, then the other panels. The dialog has its panels in a list down the side:
 // general (sounds and such, then feedback, the changelog and the source link), appearance (dark mode and
 // the table's background), account, and in a jigsaw (help) how to play.
 // In development (npm run dev) general also has the dev menu switch.
@@ -50,6 +53,8 @@ export type OpenSettings = (panel: SettingsPanel) => void
 interface SettingsProps {
   privateRoom?: boolean
   help?: boolean
+  icon?: ReactNode
+  buttonClass?: string
   openRef?: RefObject<OpenSettings | null>
 }
 
@@ -87,9 +92,9 @@ function BackgroundRow({ theme, title, icon, open, onToggle }: { theme: Theme; t
   )
 }
 
-export default function Settings({ privateRoom = false, help = false, openRef }: SettingsProps) {
+export default function Settings({ privateRoom = false, help = false, icon, buttonClass = 'icon-btn', openRef }: SettingsProps) {
   const {
-    theme, toggleTheme, autoHide, toggleAutoHide, sound, toggleSound,
+    name, theme, toggleTheme, autoHide, toggleAutoHide, sound, toggleSound,
     awayRecap, toggleAwayRecap, devMenu, toggleDevMenu, roomId,
   } = useApp()
   const [sharing, setSharing] = useState(false)
@@ -98,6 +103,16 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
   const [panel, setPanel] = useState<SettingsPanel | null>(null)
   const close = useCallback(() => setPanel(null), [])
   const [shown, closing] = useLinger(panel)
+  // The menu under your circle.
+  const [menu, setMenu] = useState(false)
+  const [menuShown, menuClosing] = useLinger(menu)
+  const wrap = useRef<HTMLSpanElement>(null)
+  const menuBox = useRef<HTMLDivElement>(null)
+  useMenu(menu, () => setMenu(false), [wrap], { closeOnScroll: false })
+  const pick = (p: SettingsPanel) => {
+    setMenu(false)
+    setPanel(p)
+  }
   const [changelog, setChangelog] = useState(false)
   const closeChangelog = useCallback(() => setChangelog(false), [])
   const [changelogShown, changelogClosing] = useLinger(changelog)
@@ -105,6 +120,7 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
   const closeFeedback = useCallback(() => setFeedback(false), [])
   const [feedbackShown, feedbackClosing] = useLinger(feedback)
   const dark = theme === 'dark'
+  const label = icon ? 'Settings and account' : 'Settings'
   // The theme whose background is being picked.
   const [picking, setPicking] = useState<Theme | null>(null)
   const pickingToggle = (t: Theme) => () => setPicking((p) => (p === t ? null : t))
@@ -118,20 +134,29 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
 
   useEffect(() => {
     if (!openRef) return
-    openRef.current = setPanel
+    openRef.current = (p) => {
+      setMenu(false)
+      setPanel(p)
+    }
     return () => {
       openRef.current = null
     }
   }, [openRef])
 
+  // The keyboard goes on from the menu once it opens.
   useEffect(() => {
-    if (!panel) return
+    if (menu) menuBox.current?.focus({ preventScroll: true })
+  }, [menu])
+
+  useEffect(() => {
+    if (!panel && !menu) return
     Promise.all([loadChangelog(), loadAccount(), loadHelp()]).catch(() => {})
-  }, [panel])
+  }, [panel, menu])
 
   useEscapeFallback((e) => {
     if (e.repeat || e.shiftKey || !!roomId !== help) return false
-    setPanel('general')
+    if (icon) setMenu(true)
+    else setPanel('general')
     return true
   }, 0)
 
@@ -149,18 +174,43 @@ export default function Settings({ privateRoom = false, help = false, openRef }:
   }
 
   return (
-    <span className="settings">
+    <span className="settings" ref={wrap}>
       <button
-        className={`icon-btn${panel ? ' on' : ''}`}
-        onClick={() => setPanel((p) => (p ? null : 'general'))}
-        aria-label="Settings"
+        className={`${buttonClass}${panel || menu ? ' on' : ''}`}
+        onClick={() => (icon ? setMenu((m) => !m) : setPanel((p) => (p ? null : 'general')))}
+        aria-label={label}
         aria-haspopup="dialog"
+        aria-expanded={icon ? menu : undefined}
         aria-keyshortcuts="Escape"
-        data-tip="Settings"
+        data-tip={menu ? undefined : label}
         data-key="Esc"
       >
-        <Gear />
+        {icon ?? <Gear />}
+        {icon && (
+          <span className="gear-badge">
+            <Gear />
+          </span>
+        )}
       </button>
+      {menuShown && (
+        <div ref={menuBox} className={`players-menu you-menu${menuClosing ? ' closing' : ''}`} role="group" aria-label={label} tabIndex={-1}>
+          <button className="you-card" onClick={() => pick('account')}>
+            {icon}
+            <span className="you-who">
+              <span className="you-name">{name ?? 'Not logged in'}</span>
+              <span className="you-sub">{name ? 'Account' : 'Log in or sign up'}</span>
+            </span>
+            <Chevron />
+          </button>
+          {panels.filter((p) => p.key !== 'account').map((p) => (
+            <button key={p.key} className="settings-row" aria-keyshortcuts={p.shortcut} onClick={() => pick(p.key)}>
+              {p.icon}
+              <span>{p.title}</span>
+              {p.shortcut && <kbd className="settings-key">{p.shortcut}</kbd>}
+            </button>
+          ))}
+        </div>
+      )}
       {shown && (
         <Dialog title="Settings" className="settings-dialog" bodyClass="settings-body" onClose={close} closing={closing} onKey={helpKey}>
           <nav className="settings-nav" aria-label="Settings">

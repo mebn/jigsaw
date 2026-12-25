@@ -1,5 +1,9 @@
 # Changelog
 
+## 25 December 2026
+
+- In a jigsaw, your own circle at the top right now opens a menu with your account and settings.
+
 ## 24 December 2026
 
 - Passphrases are gone. You stay logged in, and can add an email and password under Account.

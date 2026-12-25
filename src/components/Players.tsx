@@ -9,8 +9,8 @@ import PlayerDialog from './PlayerDialog.tsx'
 import { useMenu } from '../lib/overlays.ts'
 import type { LiveTimes, Times } from '../lib/times.ts'
 
-// At most this many circles in the header; everyone is in the menu behind the players button.
-const SHOWN = 5
+// At most this many circles in the header, besides your own; everyone is in the menu behind the players button.
+const SHOWN = 4
 // How long the pointer rests on a circle before its card shows (ms).
 const HOVER_MS = 250
 const NONE: Record<string, number> = {}
@@ -147,7 +147,8 @@ function HoverCard({ p, here, seen, owner, me, live, at }: HoverCardProps) {
   )
 }
 
-// The players in the header: those here now as circles, by rank. The players button opens a list of
+// The players in the header: the others here now as circles, by rank. Your own circle comes after them,
+// as the button for the settings (see Room). The players button opens a list of
 // everyone, here now and away, and a circle or a name opens that player's window.
 // owner is the id of the player who made the jigsaw, online a Set of the player ids here now.
 // seen is when each player was last here (ms by id). onAccount opens your account (in the settings).
@@ -187,7 +188,7 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
   const here = ranked.filter((p) => online.has(p.id)).sort((a, b) => Number(b.id === me) - Number(a.id === me))
   const away = ranked.filter((p) => !online.has(p.id))
   const list = [...here, ...away]
-  const shown = here.slice(0, SHOWN)
+  const shown = here.filter((p) => p.id !== me).slice(0, SHOWN)
 
   useEffect(() => {
     if (!list.length) setOpen(false)
@@ -235,24 +236,26 @@ export default memo(function Players({ stats, times, live, me, owner, nameOf, on
   if (!list.length) return null
   return (
     <div className="players" ref={wrap}>
-      <ul className="player-dots" aria-label="Players here now">
-        {shown.map((p) => (
-          <li key={p.id}>
-            <button
-              className="player-btn"
-              onClick={() => openProfile(p)}
-              onPointerEnter={(e) => e.pointerType === 'mouse' && show(p.id)}
-              onPointerLeave={hide}
-              onFocus={(e) => e.target.matches(':focus-visible') && show(p.id, true)}
-              onBlur={hide}
-              aria-label={`${p.name}${p.id === me ? ' (you)' : ''}`}
-            >
-              <Dot p={p} here={online.has(p.id)} you={p.id === me} />
-            </button>
-            {hover === p.id && !open && <HoverCard p={p} here={online.has(p.id)} seen={seen[p.id]} owner={owner} me={me} live={live} />}
-          </li>
-        ))}
-      </ul>
+      {shown.length > 0 && (
+        <ul className="player-dots" aria-label="Other players here now">
+          {shown.map((p) => (
+            <li key={p.id}>
+              <button
+                className="player-btn"
+                onClick={() => openProfile(p)}
+                onPointerEnter={(e) => e.pointerType === 'mouse' && show(p.id)}
+                onPointerLeave={hide}
+                onFocus={(e) => e.target.matches(':focus-visible') && show(p.id, true)}
+                onBlur={hide}
+                aria-label={p.name}
+              >
+                <Dot p={p} here />
+              </button>
+              {hover === p.id && !open && <HoverCard p={p} here seen={seen[p.id]} owner={owner} me={me} live={live} />}
+            </li>
+          ))}
+        </ul>
+      )}
       <button
         className={`icon-btn more-btn${open ? ' on' : ''}`}
         onClick={() => setOpen((o) => !o)}
