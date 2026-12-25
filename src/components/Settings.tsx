@@ -37,7 +37,7 @@ const Changelog = lazy(loadChangelog)
 const AccountPanel = lazy(() => loadAccount().then((m) => ({ default: m.AccountPanel })))
 const HelpPanel = lazy(loadHelp)
 
-// Header button for the settings: a gear that opens the dialog, or in a jigsaw your own circle (icon, in
+// Header button for the settings: a gear that opens the dialog, or with icon your own circle (icon, in
 // a button of buttonClass) with a small gear on it, which opens a menu: a card with your picture and name
 // that goes to your account, then the other panels. The dialog has its panels in a list down the side:
 // general (sounds and such, then feedback, the changelog and the source link), appearance (dark mode and

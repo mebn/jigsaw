@@ -561,20 +561,16 @@ button {
   top: calc(16px + var(--notch));
   width: min(1600px, 100% - 32px);
   margin: calc(16px + var(--notch)) auto 0;
-  z-index: 3;
+  /* Over the tabs, which the menu under your circle covers. */
+  z-index: 4;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
+  /* As tall as the bars, with or without the back button. */
+  min-height: 46px;
   pointer-events: none;
   transition: opacity 0.2s;
-}
-.gallery-head::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: calc(-16px - var(--notch)) calc(50% - 50vw) -76px;
-  background: linear-gradient(var(--wall), color-mix(in srgb, var(--wall) 85%, transparent) 38%, transparent);
 }
 .gallery-head > * {
   pointer-events: auto;
@@ -584,6 +580,7 @@ button {
   justify-self: start;
 }
 .gallery-head h1 {
+  grid-area: 1 / 2;
   margin: 0;
   font-size: 15px;
   font-weight: 500;
@@ -602,6 +599,17 @@ button {
   gap: 8px;
   pointer-events: none;
   transition: opacity 0.2s;
+}
+/* The pictures fade out under the header and the tabs. */
+.gallery-tabs::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: calc(-72px - var(--notch));
+  right: calc(50% - 50vw);
+  left: calc(50% - 50vw);
+  height: calc(138px + var(--notch));
+  background: linear-gradient(var(--wall), color-mix(in srgb, var(--wall) 85%, transparent) 38%, transparent);
 }
 .gallery-tabs .tabs {
   pointer-events: auto;
@@ -633,6 +641,8 @@ button {
   color: var(--muted);
 }
 .gallery-actions {
+  grid-row: 1;
+  grid-column-end: -1;
   display: flex;
   justify-self: end;
   align-items: center;
@@ -2191,7 +2201,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .player-dot.big:not(.online) {
   border-color: var(--bg);
 }
-/* A small gear on your own circle in a jigsaw, which opens the settings. */
+/* A small gear on your own circle, which opens the settings. */
 .settings .player-btn {
   position: relative;
 }

@@ -5,13 +5,14 @@ import type { RoomSort, RoomSummary } from "../../shared/protocol.ts";
 import { useApp } from "../lib/app.ts";
 import { lastRoom, store } from "../lib/storage.ts";
 import { navigate, paths } from "../lib/router.ts";
-import { Back, Info, Plus, Trash } from "../components/icons.tsx";
+import { Back, Info, Plus, Trash, User } from "../components/icons.tsx";
 import { Art, ArtInfo, Tile } from "../components/Card.tsx";
 import { Canvas, plainClick, preloadRoom } from "../components/Gallery.tsx";
 import type { Placed } from "../components/Gallery.tsx";
 import Dialog from "../components/Dialog.tsx";
 import Tabs from "../components/Tabs.tsx";
 import Settings from "../components/Settings.tsx";
+import { Dot } from "../components/Players.tsx";
 import Confirm from "../components/Confirm.tsx";
 import RoomInfo from "../components/RoomInfo.tsx";
 import SortButton from "../components/SortButton.tsx";
@@ -202,8 +203,8 @@ export default function Gallery({ here, closing, newOpen, cache }: GalleryProps)
       className={`gallery${!here ? " going" : ""}${closing ? " closing" : ""}`}
     >
       <header className="gallery-head">
-        <div className="float">
-          {last && (
+        {last && (
+          <div className="float">
             <button
               className="icon-btn"
               onClick={() => navigate(paths.room(last))}
@@ -212,16 +213,10 @@ export default function Gallery({ here, closing, newOpen, cache }: GalleryProps)
             >
               <Back />
             </button>
-          )}
-          <Settings />
-        </div>
+          </div>
+        )}
         <h1>Jigsaws</h1>
         <div className="gallery-actions">
-          {!player && (
-            <button className="secondary small" onClick={openLogin}>
-              Log in
-            </button>
-          )}
           <button
             className="primary new-btn"
             onClick={() => navigate(paths.new)}
@@ -229,6 +224,10 @@ export default function Gallery({ here, closing, newOpen, cache }: GalleryProps)
             <span>New jigsaw</span>
             <Plus />
           </button>
+          <Settings
+            icon={player ? <Dot p={player} here /> : <User />}
+            buttonClass={player ? "player-btn" : "icon-btn more-btn"}
+          />
         </div>
       </header>
 
