@@ -333,8 +333,21 @@ button {
     border: 4px solid transparent;
     background-clip: padding-box;
   }
-  .room .float.tc .icon-btn.split-arrow {
-    border-inline-width: 1px;
+  /* The split screen pill's fill does the same, its two buttons reaching out over that border. */
+  .room .float.tc .split-btn {
+    margin-block: -1px;
+    border: 4px solid transparent;
+    background-clip: padding-box;
+  }
+  .room .float.tc .split-toggle {
+    margin: -4px 0 -4px -4px;
+    padding-left: 2px;
+    border-right-width: 0;
+  }
+  .room .float.tc .split-arrow {
+    margin: -4px -4px -4px 0;
+    padding-right: 2px;
+    border-left-width: 0;
   }
   .float.tc > :first-child {
     margin-left: -1px;
@@ -3536,7 +3549,6 @@ button.link:hover {
    pill's, and the part under the pointer gets a little more of it. */
 .split-btn {
   display: inline-flex;
-  overflow: hidden;
   border-radius: 999px;
   transition:
     background 0.2s,
@@ -3550,9 +3562,6 @@ button.link:hover {
   background: var(--accent);
   color: #fff;
 }
-.split-btn .icon-btn {
-  border-radius: 0;
-}
 .split-btn .icon-btn:active:not(:disabled) {
   transform: none;
 }
@@ -3564,10 +3573,12 @@ button.link:hover {
   outline-offset: -2px;
 }
 .icon-btn.split-toggle {
+  border-radius: 999px 0 0 999px;
   width: 31px;
   padding-left: 5px;
 }
 .icon-btn.split-arrow {
+  border-radius: 0 999px 999px 0;
   width: 21px;
   padding-right: 5px;
 }
