@@ -20,7 +20,7 @@ interface SplitButtonProps {
   onPanes: (panes: SplitPanes) => void
 }
 
-// The split screen button: a click turns it on or off, the arrow beside it (or a right click on
+// The split screen button: a click turns it on or off, the arrow at its end (or a right click on
 // either) opens a menu of layouts, on the page itself since the toolbar would place it.
 export default function SplitButton({ on, panes, onToggle, onPanes }: SplitButtonProps) {
   const group = useRef<HTMLSpanElement>(null)
@@ -60,7 +60,7 @@ export default function SplitButton({ on, panes, onToggle, onPanes }: SplitButto
   return (
     <span
       ref={group}
-      className="split-btn"
+      className={`split-btn${on ? ' on' : ''}${open ? ' open' : ''}`}
       onContextMenu={(e) => {
         e.preventDefault()
         setOpen((v) => !v)
@@ -68,7 +68,7 @@ export default function SplitButton({ on, panes, onToggle, onPanes }: SplitButto
     >
       <button
         ref={btn}
-        className={`icon-btn${on ? ' on' : ''}`}
+        className="icon-btn split-toggle"
         onClick={() => {
           setOpen(false)
           onToggle()
@@ -82,7 +82,7 @@ export default function SplitButton({ on, panes, onToggle, onPanes }: SplitButto
         <Icon />
       </button>
       <button
-        className={`icon-btn split-arrow${open ? ' open' : ''}`}
+        className="icon-btn split-arrow"
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}

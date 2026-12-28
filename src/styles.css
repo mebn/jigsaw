@@ -3413,25 +3413,54 @@ button.link:hover {
     -apple-system,
     sans-serif;
 }
-/* The split screen button, with a narrow arrow beside it that opens its menu of layouts. */
+/* The split screen button and the arrow that opens its menu of layouts, as one pill: the fill is the
+   pill's, and the part under the pointer gets a little more of it. */
 .split-btn {
   display: inline-flex;
+  overflow: hidden;
+  border-radius: 999px;
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+.split-btn:hover,
+.split-btn.open {
+  background: var(--hover);
+}
+.split-btn.on {
+  background: var(--accent);
+  color: #fff;
+}
+.split-btn .icon-btn {
+  border-radius: 0;
+}
+.split-btn .icon-btn:active:not(:disabled) {
+  transform: none;
+}
+.split-btn.on .icon-btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.15);
+}
+.split-btn .icon-btn:focus-visible {
+  border-radius: 999px;
+  outline-offset: -2px;
+}
+.icon-btn.split-toggle {
+  width: 31px;
+  padding-left: 5px;
 }
 .icon-btn.split-arrow {
-  width: 22px;
-  margin-left: -1px;
+  width: 21px;
+  padding-right: 5px;
+}
+.split-btn:not(.on) .split-arrow {
   color: var(--muted);
 }
 .room .float .icon-btn.split-arrow svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   transition: transform 0.15s;
 }
-.icon-btn.split-arrow.open {
-  background: var(--hover);
-  color: inherit;
-}
-.icon-btn.split-arrow.open svg {
+.split-btn.open .split-arrow svg {
   transform: rotate(180deg);
 }
 /* The split screen button's menu of layouts, each a picture of it with a tick on the chosen one. */
