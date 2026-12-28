@@ -33,8 +33,8 @@ export interface AppContext {
   ensureName: () => boolean
   openLogin: () => Promise<string | null>
   logout: () => void
-  // Switches this player's login from their passphrase to an email and password.
-  switchToEmail: (email: string, password: string) => Promise<void>
+  // Gives this player an email and password to log in with on other devices.
+  addEmail: (email: string, password: string) => Promise<void>
   roomId: string | null
 }
 

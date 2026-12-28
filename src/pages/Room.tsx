@@ -13,8 +13,7 @@ import { lastRoom, roomOnce, store } from '../lib/storage.ts'
 import { navigate, paths } from '../lib/router.ts'
 import { useTimes } from '../lib/times.ts'
 import { isPlainKey, isTyping, onTable, overlays, useEscapeFallback, useOverlay } from '../lib/overlays.ts'
-import { Pencil, Picture, PodiumIcon, Rooms, Share } from '../components/icons.tsx'
-import Settings from '../components/Settings.tsx'
+import { Home, Pencil, Picture, PodiumIcon, Share } from '../components/icons.tsx'
 import type { OpenSettings } from '../components/Settings.tsx'
 import Players, { rankPlayers } from '../components/Players.tsx'
 import type { NameOf, Stats } from '../components/Players.tsx'
@@ -63,10 +62,10 @@ function useIdle(enabled: boolean) {
     let timer = 0
     let over = false
     let touch = false
-    const busy = () => over || touch || overlays.count() > 0 || document.querySelector('.float :focus-visible, .players :focus-visible')
+    const busy = () => over || touch || overlays.count() > 0 || document.querySelector('.float :focus-visible, .tr :focus-visible')
     const sleep: () => void = () => (busy() ? (timer = setTimeout(sleep, IDLE_MS)) : setIdle(true))
     const wake = (e: Event) => {
-      if (e.type !== 'keydown') over = !!(e.target as Element | null)?.closest?.('.float, .players')
+      if (e.type !== 'keydown') over = !!(e.target as Element | null)?.closest?.('.float, .tr')
       if ((e as PointerEvent).pointerType) touch = (e as PointerEvent).pointerType === 'touch'
       setIdle(false)
       clearTimeout(timer)
@@ -123,8 +122,8 @@ interface RoomProps {
 
 export default function Room({ id, leaving = false, arriving = false, onArrived }: RoomProps) {
   const { name, player, playerId, theme, background, autoHide, awayRecap, ensureName, devMenu } = useApp()
-  const passphrase = useRef(player?.passphrase ?? null)
-  passphrase.current = player?.passphrase ?? null
+  const token = useRef(player?.token ?? null)
+  token.current = player?.token ?? null
   // Player names by id. Names aren't unique, so everything is stored by player id and looked up here.
   const names = useRef(new Map<string, string>())
   const [namesVer, setNamesVer] = useState(0)
@@ -153,7 +152,6 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   const [online, setOnline] = useState(() => new Set<string>())
   const [seen, setSeen] = useState<Record<string, number>>({})
   const openSettings = useRef<OpenSettings | null>(null)
-  const openAccount = useCallback(() => openSettings.current?.('account'), [])
   // The basic controls show by themselves the first time this player opens each jigsaw, once it has
   // arrived; H there opens how to play with all of them.
   const [basics, setBasics] = useState(false)
@@ -263,7 +261,7 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     }
     let loaded!: (room: RoomDetails) => void
     const first = new Promise<RoomDetails>((resolve) => { loaded = resolve })
-    const sock = openRoomSocket(id, () => passphrase.current, (room) => {
+    const sock = openRoomSocket(id, () => token.current, (room) => {
       latest = room
       if (!ready) return loaded(room)
       sync(room)
@@ -346,9 +344,9 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
         if (e.isComplete()) celebrated.mark()
         // A jigsaw from before link previews gets one when its maker opens it (anyone logged in, when
         // it has no maker). Private ones never show theirs, see sharing() in server/rooms.ts.
-        const mine = passphrase.current && (!room.owner || room.owner === playerId)
+        const mine = token.current && (!room.owner || room.owner === playerId)
         if (!room.preview && !room.private && mine)
-          setTimeout(() => !dead && passphrase.current && api.preview(id, passphrase.current, renderPreview(image)).catch(() => {}), 1000)
+          setTimeout(() => !dead && token.current && api.preview(id, token.current, renderPreview(image)).catch(() => {}), 1000)
         setSession({ engine: e, sock, room: latest ?? room })
         if (room.newPieces?.length) setRecap(room.newPieces)
         // Pieces left out of line in their group (see Engine.repair) are put right, now that it can say so.
@@ -385,13 +383,13 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
   useEffect(() => {
     if (session) session.sock.resume(session.room)
   }, [session])
-  const passphraseNow = player?.passphrase
-  useEffect(() => sock?.hello(), [sock, passphraseNow])
+  const tokenNow = player?.token
+  useEffect(() => sock?.hello(), [sock, tokenNow])
   // Opening a private jigsaw's link (or logging in while here) adds it to this player's list.
   const isPrivate = !!session?.room.private
   useEffect(() => {
-    if (isPrivate && player?.passphrase) api.join(id, player.passphrase).catch(() => {})
-  }, [id, isPrivate, player?.passphrase])
+    if (isPrivate && player?.token) api.join(id, player.token).catch(() => {})
+  }, [id, isPrivate, player?.token])
 
   useEffect(() => {
     engine?.setColors(readColors())
@@ -494,15 +492,13 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
     return () => window.removeEventListener('keydown', key)
   }, [engine, search])
 
-  // The toolbar: all jigsaws and settings on the top left, the play tools at the top middle in one
-  // bar, in two groups split by lines, and the players on the top right.
+  // The toolbar: all jigsaws on the top left, the play tools at the top middle in one
+  // bar, in two groups split by lines, and the players on the top right, your own
+  // circle last, which opens a menu with everyone and the settings.
   const nav = (
-    <>
-      <button className="icon-btn" onClick={() => navigate(paths.rooms)} aria-label="All jigsaws" data-tip="All jigsaws">
-        <Rooms />
-      </button>
-      <Settings privateRoom={isPrivate} help openRef={openSettings} />
-    </>
+    <button className="icon-btn" onClick={() => navigate(paths.rooms)} aria-label="All jigsaws" data-tip="All jigsaws">
+      <Home />
+    </button>
   )
   const play = session && engine && (
     <>
@@ -586,11 +582,20 @@ export default function Room({ id, leaving = false, arriving = false, onArrived 
           {play}
         </div>
       )}
-      {engine && (
-        <div className="tr" onContextMenu={noMenu}>
-          <Players stats={stats} times={times} live={liveTimes} me={playerId} owner={session?.room.owner} nameOf={nameOf} online={online} seen={seen} onAccount={openAccount} />
-        </div>
-      )}
+      <div className="tr" onContextMenu={noMenu}>
+        <Players
+          ready={!!engine}
+          stats={stats}
+          times={times}
+          live={liveTimes}
+          owner={session?.room.owner}
+          nameOf={nameOf}
+          online={online}
+          seen={seen}
+          privateRoom={isPrivate}
+          openSettings={openSettings}
+        />
+      </div>
       {menu && engine && <ContextMenu key={`${menu.kind}:${menu.id}:${menu.x}:${menu.y}`} engine={engine} at={menu} onClose={closeMenu} />}
       {basicsShown && (
         <Suspense fallback={null}>

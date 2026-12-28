@@ -1,5 +1,13 @@
 # Changelog
 
+## 25 December 2026
+
+- Your own circle at the top right now opens one menu with your account, settings and all players.
+
+## 24 December 2026
+
+- Passphrases are gone. You stay logged in, and can add an email and password under Account.
+
 ## 23 December 2026
 
 - What was connected while you were away now glows on the table in rainbow colours.

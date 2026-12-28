@@ -40,7 +40,7 @@ test('only returning players see still-connected pieces joined since their last 
   })))[1]
   const alice = await signup('Alice')
   const bob = await signup('Bob')
-  const room = async (player) => (await rooms.room({ method: 'GET', headers: { 'x-passphrase': player?.passphrase }, socket }, 'test'))[1]
+  const room = async (player) => (await rooms.room({ method: 'GET', headers: { 'x-login-token': player?.token }, socket }, 'test'))[1]
   db.db.exec(`
     INSERT INTO rooms (id,name,created,cols,rows,shape,seed,width,height,image,image_type,thumb,piece_count,group_count)
     VALUES ('test','Test',1,2,1,'classic',1,100,50,x'','image/jpeg','',2,2);

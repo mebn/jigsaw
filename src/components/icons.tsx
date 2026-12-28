@@ -17,12 +17,10 @@ const Svg = ({ children, ...p }: IconProps) => (
   </svg>
 )
 
-export const Rooms = (p: IconProps) => (
+export const Home = (p: IconProps) => (
   <Svg {...p}>
-    <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" />
-    <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" />
-    <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" />
-    <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />
+    <path d="m4 11 8-7 8 7v7.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5Z" />
+    <path d="M9.5 20v-5a1.5 1.5 0 0 1 1.5-1.5h2a1.5 1.5 0 0 1 1.5 1.5v5" />
   </Svg>
 )
 
@@ -90,14 +88,6 @@ export const Upload = (p: IconProps) => (
 export const Trash = (p: IconProps) => (
   <Svg {...p}>
     <path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" />
-  </Svg>
-)
-
-export const Users = (p: IconProps) => (
-  <Svg {...p}>
-    <circle cx="9" cy="8.5" r="3" />
-    <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
-    <path d="M15.5 5.8a3 3 0 0 1 0 5.4M17.5 14.2A5.5 5.5 0 0 1 20.5 19" />
   </Svg>
 )
 

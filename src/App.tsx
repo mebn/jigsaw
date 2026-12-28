@@ -31,15 +31,16 @@ if (!isGallery(window.location.pathname)) {
 interface Prompt {
   mode: AccountMode
   name?: string
-  player?: PlayerLogin
   resolve: (id: string | null) => void
 }
 
-// The logged in player, kept in this browser. For a player who switched to an email and password,
-// passphrase is this device's login token, never shown.
-function readPlayer() {
-  const p = store.json<PlayerLogin>('player')
-  if (!p?.id || !p.name || !p.passphrase) return null
+// The logged in player, kept in this browser. One saved before passphrases were removed has its
+// login under that name, which the server swaps for a new token (see the login check in App).
+function readPlayer(): PlayerLogin | null {
+  const saved = store.json<PlayerLogin & { passphrase?: string }>('player')
+  const token = saved?.token || saved?.passphrase
+  if (!saved?.id || !saved.name || !token) return null
+  const p = { id: saved.id, name: saved.name, avatar: saved.avatar, email: saved.email, token }
   learnAvatars([p])
   return p
 }
@@ -167,28 +168,27 @@ export default function App() {
   }, [])
   const [player, setPlayerState] = useState(readPlayer)
   // Keep the gallery's first pages while playing, only for this login.
-  const roomLists = useMemo<RoomListCache>(() => new Map(), [player?.passphrase])
+  const roomLists = useMemo<RoomListCache>(() => new Map(), [player?.token])
   const playerRef = useRef(player)
   const [prompt, setPrompt] = useState<Prompt | null>(null)
   const savePlayer = useCallback((p: PlayerLogin | null) => {
-    store.setJson('player', p && { id: p.id, name: p.name, avatar: p.avatar || 0, passphrase: p.passphrase, email: p.email || null })
+    store.setJson('player', p && { id: p.id, name: p.name, avatar: p.avatar || 0, token: p.token, email: p.email || null })
     if (p) learnAvatars([p])
     playerRef.current = p
     setPlayerState(p)
   }, [])
 
-  // Log in from a QR code link, and move browsers that only knew a name (from before passphrases)
-  // over to the player made for that name. The first such browser gets that player and is shown
-  // its new passphrase; any later one is asked to log in with it, or start fresh.
+  // Log in from a QR code link, and move browsers that only knew a name (from before logins) over
+  // to a player with that name. When there already is one, they are asked to log in or start fresh.
   useEffect(() => {
     const saved = playerRef.current
     if (linkLogin) api.login(linkLogin).then((p) => playerRef.current === saved && savePlayer(p), () => {})
-    // Check the saved login still works: a passphrase stops working once its player switches to
-    // an email on another device.
+    // Check the saved login still works. This also gives a browser still holding a passphrase a
+    // token instead.
     else if (saved)
-      api.login(saved.passphrase).then(
+      api.login(saved.token).then(
         (p) => playerRef.current === saved && savePlayer(p),
-        (err: Error) => playerRef.current === saved && err.message === ERRORS.unknownPassphrase && savePlayer(null),
+        (err: Error) => playerRef.current === saved && err.message === ERRORS.unknownLogin && savePlayer(null),
       )
     const old = store.get('name')
     if (!old) return
@@ -197,9 +197,7 @@ export default function App() {
     api.claim(old).then(
       (p) => {
         store.set('name', null)
-        if (playerRef.current) return
-        savePlayer(p)
-        setPrompt({ mode: 'show', player: p, resolve: () => {} })
+        if (!playerRef.current) savePlayer(p)
       },
       (err: Error) => {
         if (err.message !== ERRORS.nameTaken) return
@@ -213,7 +211,7 @@ export default function App() {
     async (v: string) => {
       const p = playerRef.current
       if (!p) return
-      const { name } = await api.rename(p.passphrase, v)
+      const { name } = await api.rename(p.token, v)
       if (playerRef.current?.id === p.id) savePlayer({ ...playerRef.current, name })
     },
     [savePlayer],
@@ -223,17 +221,17 @@ export default function App() {
     async (image: string | null) => {
       const p = playerRef.current
       if (!p) return
-      const { avatar } = await api.setAvatar(p.passphrase, image)
+      const { avatar } = await api.setAvatar(p.token, image)
       if (playerRef.current?.id === p.id) savePlayer({ ...playerRef.current, avatar })
     },
     [savePlayer],
   )
-  const switchToEmail = useCallback(
+  const addEmail = useCallback(
     async (email: string, password: string) => {
       const p = playerRef.current
       if (!p) return
-      const login = await api.useEmail(p.passphrase, email, password)
-      if (playerRef.current?.id === p.id) savePlayer({ ...playerRef.current, passphrase: login.passphrase, email: login.email })
+      const login = await api.useEmail(p.token, email, password)
+      if (playerRef.current?.id === p.id) savePlayer({ ...playerRef.current, token: login.token, email: login.email })
     },
     [savePlayer],
   )
@@ -250,7 +248,7 @@ export default function App() {
     [],
   )
   const requireName = useCallback(() => (playerRef.current ? Promise.resolve(playerRef.current.id) : ask('name')), [ask])
-  const openLogin = useCallback(() => ask('login'), [ask])
+  const openLogin = useCallback(() => ask('name'), [ask])
   const ensureName = useCallback(() => {
     if (playerRef.current) return true
     requireName()
@@ -289,7 +287,7 @@ export default function App() {
     ensureName,
     openLogin,
     logout,
-    switchToEmail,
+    addEmail,
     roomId,
   }
 
@@ -305,7 +303,6 @@ export default function App() {
           key={prompt.mode}
           mode={prompt.mode}
           name={prompt.name}
-          player={prompt.player}
           onDone={(p) => {
             savePlayer(p)
             prompt.resolve(p.id)

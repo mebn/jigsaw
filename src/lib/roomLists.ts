@@ -23,7 +23,7 @@ export type RoomListCache = Map<string, Shown>
 // page, and once a list has all loaded, the first page of the list after it. So what's on the screen
 // never moves down as more comes. Switching to other lists or another order, what was shown stays
 // until they come, or lists seen before show at once while they load again.
-export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, passphrase: string | null | undefined, cache: RoomListCache) {
+export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, token: string | null | undefined, cache: RoomListCache) {
   const key = `${lists.map((l) => l.kind).join()} ${sort}`
   // What's shown: which lists in which order (key), and the pages of each loaded so far (lists not
   // started yet aren't in it). null while the first loads, or 'failed'.
@@ -42,14 +42,14 @@ export function useRoomLists(lists: readonly RoomListDef[], sort: RoomSort, pass
       const append = k >= 0 && pages[k].next !== null
       const index = append ? k : pages.length
       if (index >= lists.length) return null
-      const p = await api.list(lists[index].kind, { sort, start: append ? pages[k].next! : undefined }, passphrase)
+      const p = await api.list(lists[index].kind, { sort, start: append ? pages[k].next! : undefined }, token)
       // A jigsaw can change rank or move to Finished between two page requests.
       const ids = new Set(pages.flatMap((page) => page.rooms.map((r) => r.id)))
       const rooms = p.rooms.filter((r) => !ids.has(r.id))
       if (append) return [...pages.slice(0, k), { ...p, rooms: [...pages[k].rooms, ...rooms] }]
       return [...pages, { ...p, rooms }]
     },
-    [lists, sort, passphrase],
+    [lists, sort, token],
   )
 
   // From the start: lists that are empty are passed over, so there's something to show if any has it.

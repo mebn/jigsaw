@@ -4,7 +4,7 @@ import { api } from '../lib/api.ts'
 import { LIMITS } from '../../shared/protocol.ts'
 import { useApp } from '../lib/app.ts'
 import type { PlayerLogin as Player } from '../../shared/protocol.ts'
-import { EmailForm, looksLikePassphrase, Passphrase, PassphraseWarning } from './Account.tsx'
+import { EmailForm } from './Account.tsx'
 import { Clock, Crown, Key, Logout, Piece, User } from './icons.tsx'
 import { formatDuration, plural } from '../lib/format.ts'
 import Confirm from './Confirm.tsx'
@@ -45,19 +45,16 @@ function NameField() {
     else setValue(name || '')
   }
   return (
-    <>
-      <TextField
-        value={value}
-        maxLength={LIMITS.name}
-        placeholder="Your name"
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={save}
-        onKeyDown={(e) => e.key === 'Enter' && !looksLikePassphrase(value) && e.currentTarget.blur()}
-        aria-label="Name"
-        title="Your name"
-      />
-      <PassphraseWarning value={value} />
-    </>
+    <TextField
+      value={value}
+      maxLength={LIMITS.name}
+      placeholder="Your name"
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+      aria-label="Name"
+      title="Your name"
+    />
   )
 }
 
@@ -102,7 +99,7 @@ function PhoneLink({ player }: { player: Player | null }) {
   const noLan = known?.noLan
 
   const url = origin && `${origin}${location.pathname}`
-  const link = url && (player ? `${url}#login=${encodeURIComponent(player.passphrase)}` : url)
+  const link = url && (player ? `${url}#login=${encodeURIComponent(player.token)}` : url)
 
   return (
     <>
@@ -210,7 +207,7 @@ function Stats({ player }: { player: Player }) {
   )
 }
 
-// Asks before logging out, showing how to log back in. onDone runs either way.
+// Asks before logging out, saying how to log back in, or that there is no way to. onDone runs either way.
 function LogoutConfirm({ onDone }: { onDone: () => void }) {
   const { player, logout } = useApp()
   if (!player) return null
@@ -220,27 +217,24 @@ function LogoutConfirm({ onDone }: { onDone: () => void }) {
       text={
         player.email
           ? `You can log back in with ${player.email} and your password.`
-          : 'You can log back in with your passphrase:'
+          : `You won't be able to log back in as ${player.name}, because this player has no email and password. Add them under Account first to keep it.`
       }
-      action="Log out"
+      action={player.email ? 'Log out' : 'Log out anyway'}
       danger
       onCancel={onDone}
       onConfirm={() => {
         logout()
         onDone()
       }}
-    >
-      {!player.email && <Passphrase value={player.passphrase} />}
-    </Confirm>
+    />
   )
 }
 
-// Everything about who you are: name, passphrase, and a QR code to carry on on your phone.
+// Everything about who you are: name, login, and a QR code to carry on on your phone.
 // onClose closes what it is in, before the name or login window opens.
 export function AccountPanel({ onClose }: { onClose: () => void }) {
-  const { player, requireName, openLogin, switchToEmail } = useApp()
-  const [shown, setShown] = useState(false)
-  const [switching, setSwitching] = useState(false)
+  const { player, requireName, openLogin, addEmail } = useApp()
+  const [adding, setAdding] = useState(false)
   const [leaving, setLeaving] = useState(false)
   const stay = useCallback(() => setLeaving(false), [])
 
@@ -266,33 +260,27 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
               <p className="account-email">{player.email}</p>
               <p className="modal-note">You log in with this email and your password.</p>
             </section>
-          ) : switching ? (
+          ) : adding ? (
             <section className="field">
               <h2 className="label">Email and password</h2>
               <p className="modal-note">
-                Log in with these instead of your passphrase. Your passphrase stops working, on every device.
+                Use these to log in on other devices, or after logging out.
               </p>
-              <EmailForm action="Switch to email" create focus={false} onSubmit={switchToEmail} />
-              <button type="button" className="link" onClick={() => setSwitching(false)}>
-                Keep my passphrase
+              <EmailForm action="Add email" create focus={false} onSubmit={addEmail} />
+              <button type="button" className="link" onClick={() => setAdding(false)}>
+                Cancel
               </button>
             </section>
           ) : (
             <section className="field">
-              <h2 className="label">Passphrase</h2>
-              {shown ? (
-                <>
-                  <Passphrase value={player.passphrase} />
-                  <p className="modal-note">Your login. Use it to play as yourself on another device.</p>
-                </>
-              ) : (
-                <button className="secondary" onClick={() => setShown(true)}>
-                  <Key />
-                  Show passphrase
-                </button>
-              )}
-              <button type="button" className="link" onClick={() => setSwitching(true)}>
-                Switch to email and password
+              <h2 className="label">Login</h2>
+              <p className="modal-note">
+                You stay logged in on this device. Add an email and password so you don't lose this player if you log
+                out or clear this browser.
+              </p>
+              <button className="secondary" onClick={() => setAdding(true)}>
+                <Key />
+                Add email and password
               </button>
             </section>
           )}

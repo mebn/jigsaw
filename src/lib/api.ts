@@ -28,7 +28,7 @@ export const newId = () => Math.random().toString(36).slice(2, 10)
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'DELETE'
   body?: unknown
-  // Asks as this player (their passphrase), for what only they may see.
+  // Asks as this player (their token), for what only they may see.
   as?: string | null
 }
 
@@ -38,7 +38,7 @@ async function request<T>(url: string, { method = 'GET', body, as }: RequestOpti
   const headers: Record<string, string> = {}
   const raw = body instanceof Blob || body instanceof FormData
   if (body !== undefined && !raw) headers['Content-Type'] = 'application/json'
-  if (as) headers['X-Passphrase'] = as
+  if (as) headers['X-Login-Token'] = as
   const res = await fetch(url, { method, headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body) })
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText)
   return res.json()
@@ -78,27 +78,27 @@ const postWithDevice = async <T>(url: string, body: object) => post<T>(url, { ..
 export const api = {
   signUp: (name: string) => postWithDevice<PlayerLogin>('/api/players', { name }),
   claim: (name: string) => postWithDevice<PlayerLogin>('/api/players/claim', { name }),
-  login: (passphrase: string) => postWithDevice<PlayerLogin>('/api/players/login', { passphrase }),
+  login: (token: string) => postWithDevice<PlayerLogin>('/api/players/login', { token }),
   loginEmail: (email: string, password: string) => postWithDevice<PlayerLogin>('/api/players/email-login', { email, password }),
-  useEmail: (passphrase: string, email: string, password: string) =>
-    postWithDevice<PlayerLogin>('/api/players/email', { passphrase, email, password }),
-  rename: (passphrase: string, name: string) => post<PlayerRef>('/api/players/rename', { passphrase, name }),
+  useEmail: (token: string, email: string, password: string) =>
+    postWithDevice<PlayerLogin>('/api/players/email', { token, email, password }),
+  rename: (token: string, name: string) => post<PlayerRef>('/api/players/rename', { token, name }),
   // image: a data URL from avatarFromFile (see src/lib/avatars.ts), or null to take it away. Sent as
   // the picture itself (nothing, to take it away).
-  setAvatar: (passphrase: string, image: string | null) =>
-    request<PlayerRef>('/api/players/avatar', { method: 'POST', body: image ? dataUrlBlob(image) : undefined, as: passphrase }),
-  feedback: (text: string, passphrase?: string | null, room?: string | null) => post<{ ok: true }>('/api/feedback', { text, passphrase, room }),
+  setAvatar: (token: string, image: string | null) =>
+    request<PlayerRef>('/api/players/avatar', { method: 'POST', body: image ? dataUrlBlob(image) : undefined, as: token }),
+  feedback: (text: string, token?: string | null, room?: string | null) => post<{ ok: true }>('/api/feedback', { text, token, room }),
   lan: () => request<{ address: string | null }>('/api/lan'),
   // A page of one of the lists the jigsaws page shows, from start.
-  list: (kind: RoomListKind, o: { sort?: RoomSort; start?: number }, passphrase?: string | null) => {
+  list: (kind: RoomListKind, o: { sort?: RoomSort; start?: number }, token?: string | null) => {
     const params = new URLSearchParams({ kind, start: String(o.start || 0) })
     if (o.sort) params.set('sort', o.sort)
-    return request<RoomPage>(`/api/rooms/list?${params}`, { as: passphrase })
+    return request<RoomPage>(`/api/rooms/list?${params}`, { as: token })
   },
   stats: (id: string) => request<PlayerStats>(`/api/players/${encodeURIComponent(id)}/stats`),
   room: (id: string, as?: string | null) => request<RoomDetails>(`/api/rooms/${id}`, { as }),
-  player: (id: string, passphrase?: string | null) => request<PlayerProfile>(`/api/players/${encodeURIComponent(id)}`, { as: passphrase }),
-  join: (id: string, passphrase: string) => post<{ ok: true }>(`/api/rooms/${id}/join`, { passphrase }),
+  player: (id: string, token?: string | null) => request<PlayerProfile>(`/api/players/${encodeURIComponent(id)}`, { as: token }),
+  join: (id: string, token: string) => post<{ ok: true }>(`/api/rooms/${id}/join`, { token }),
   imageUrl: (id: string) => `/api/rooms/${id}/image`,
   snapshots: (id: string) => request<Snapshot[]>(`/api/rooms/${id}/snapshots?gif=1`),
   // The pictures go as files, the rest as JSON beside them, so a big picture isn't made into text.
@@ -112,13 +112,13 @@ export const api = {
   },
   // A link preview picture for a jigsaw that has none yet (see src/lib/preview.ts); image: a JPEG data URL,
   // sent as the picture itself. Only taken from the jigsaw's maker (anyone logged in, for a jigsaw without one).
-  preview: (id: string, passphrase: string, image: string) =>
-    request<{ ok: true }>(`/api/rooms/${id}/preview`, { method: 'POST', body: dataUrlBlob(image), as: passphrase }),
-  remove: (id: string, passphrase: string | undefined) => request<{ ok: true }>(`/api/rooms/${id}`, { method: 'DELETE', body: { passphrase } }),
+  preview: (id: string, token: string, image: string) =>
+    request<{ ok: true }>(`/api/rooms/${id}/preview`, { method: 'POST', body: dataUrlBlob(image), as: token }),
+  remove: (id: string, token: string | undefined) => request<{ ok: true }>(`/api/rooms/${id}`, { method: 'DELETE', body: { token } }),
   // Adds seconds to the time this player spent on a jigsaw. beacon: the page is going away, so it's
   // sent in a way that outlives it.
-  time: (id: string, passphrase: string, seconds: number, beacon = false) => {
-    const body = JSON.stringify({ client: clientId, passphrase, seconds })
+  time: (id: string, token: string, seconds: number, beacon = false) => {
+    const body = JSON.stringify({ client: clientId, token, seconds })
     if (beacon && navigator.sendBeacon?.(`/api/rooms/${id}/time`, body)) return true
     return fetch(`/api/rooms/${id}/time`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(
       () => {},
@@ -146,7 +146,7 @@ const transient = (msg: ClientMessage) =>
 
 // Subscribe before fetching the table. Changes arriving while the HTTP response, picture
 // or renderer is loading are replayed after all listeners have mounted.
-export function openRoomSocket(id: string, passphrase: () => string | null, onRoom: (room: RoomDetails) => void, includeRecap: boolean): RoomSocket {
+export function openRoomSocket(id: string, token: () => string | null, onRoom: (room: RoomDetails) => void, includeRecap: boolean): RoomSocket {
   let ws: WebSocket | null = null
   let dead = false
   let retry = 0
@@ -171,9 +171,9 @@ export function openRoomSocket(id: string, passphrase: () => string | null, onRo
     }
   }
   let loggedIn: string | null | undefined
-  const hello = (as = passphrase()) => {
+  const hello = (as = token()) => {
     if (ws?.readyState === WebSocket.OPEN && loggedIn !== as) {
-      put({ type: 'hello', passphrase: as })
+      put({ type: 'hello', token: as })
       loggedIn = as
     }
   }
@@ -186,7 +186,7 @@ export function openRoomSocket(id: string, passphrase: () => string | null, onRo
     incoming.length = 0
     // Only the opening snapshot needs a personalised recap. Reconnecting
     // to the same table doesn't count as a new visit.
-    const room = await api.room(id, includeRecap ? passphrase() : null).catch(() => null)
+    const room = await api.room(id, includeRecap ? token() : null).catch(() => null)
     if (dead || n !== generation) return
     if (!room) {
       // A deleted room is reported by the socket. Retry temporary HTTP failures.
@@ -254,7 +254,7 @@ export function openRoomSocket(id: string, passphrase: () => string | null, onRo
       if (ws?.readyState === WebSocket.OPEN) {
         hello()
         put(msg)
-      } else if (!transient(msg)) queue.push({ msg: structuredClone(msg), as: passphrase() })
+      } else if (!transient(msg)) queue.push({ msg: structuredClone(msg), as: token() })
     },
     on: (type, fn) => {
       const set = listeners.get(type) || new Set()

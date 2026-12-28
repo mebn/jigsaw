@@ -226,6 +226,7 @@ export default function ContextMenu({ engine, at, onClose }: ContextMenuProps) {
             max={100}
             step={5}
             value={Math.round(opacity * 100)}
+            style={{ '--p': `${((opacity * 100 - 10) / 90) * 100}%` } as CSSProperties}
             aria-label="Image opacity"
             onChange={(e) => {
               const v = +e.target.value / 100

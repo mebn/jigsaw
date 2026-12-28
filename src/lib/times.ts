@@ -124,12 +124,12 @@ export function useTimes(
   }, [sock])
 
   const id = player?.id
-  const passphrase = player?.passphrase
+  const token = player?.token
   useEffect(() => {
     if (idRef.current !== id) pendingRef.current = 0
     idRef.current = id
     refresh()
-    if (!id || !passphrase || !sock) return
+    if (!id || !token || !sock) return
     let last = performance.now()
     let on = active() && !stoppedRef.current
     const send = () => sock.send({ type: 'clock', seconds: (saved.current[id] || 0) + pendingRef.current, on })
@@ -139,7 +139,7 @@ export function useTimes(
       if (s <= 0) return
       pendingRef.current -= s
       put({ ...saved.current, [id]: (saved.current[id] || 0) + s })
-      api.time(roomId, passphrase, s, beacon)
+      api.time(roomId, token, s, beacon)
     }
     // Account for the interval that just ended before changing the clock.
     // Background tabs can suspend timers, so announce a pause immediately.
@@ -183,7 +183,7 @@ export function useTimes(
       updateRef.current = null
       sendRef.current = null
     }
-  }, [roomId, id, passphrase, sock])
+  }, [roomId, id, token, sock])
 
   return { times, live }
 }

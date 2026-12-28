@@ -1,12 +1,12 @@
 // Builds a demo database: 20 players, jigsaws done, in progress and fresh, with trays, notes, refs.
-// Usage: node seed.ts <manifest.json> <out.db> <passphrases.json>
+// Usage: node seed.ts <manifest.json> <out.db> <logins.json>
+// Each login in logins.json is a token: open the app at /#login=<token> to play as that player.
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { openDb } from '../../server/db.ts'
-import { WORDS } from '../../server/words.ts'
 import { gridOffset, pack, packExtent, scatter } from '../../src/lib/geometry.ts'
 
-const [manifestFile, outFile, passFile] = process.argv.slice(2)
+const [manifestFile, outFile, loginFile] = process.argv.slice(2)
 type Plan = { file: string; base: string; cols: number; rows: number; width: number; height: number; state: 'fresh' | 'done' | 'progress'; progress: number }
 const plans: Plan[] = JSON.parse(readFileSync(manifestFile, 'utf8'))
 
@@ -47,17 +47,20 @@ const NAMES = ['Emily', 'Jake', 'Megan', 'Tyler', 'Sarah', 'Chris', 'Ashley', 'R
   'puzzlewizard', 'corner_queen', 'edgehunter', 'jigsaw_joe', 'lostpiece', 'TabsAndBlanks', 'night_owl', 'captain_cardboard']
 // Participation: core players do most of it, rare ones barely show up.
 const LEVELS = [10, 10, 10, 4, 4, 4, 4, 4, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.4, 0.4, 0.4, 0.4, 0.4]
-const normalize = (s: string) => s.toLowerCase().split(/[^a-z]+/).filter(Boolean).join(' ')
-type P = { id: string; name: string; weight: number; passphrase: string }
+type P = { id: string; name: string; weight: number; token: string }
 const players: P[] = shuffle(NAMES.slice()).map((name, k) => ({
   id: hex(8),
   name,
   weight: LEVELS[k],
-  passphrase: Array.from({ length: 4 }, () => pick(WORDS)).join(' '),
+  token: Array.from({ length: 32 }, () => String.fromCharCode(97 + ri(0, 25))).join(''),
 }))
-const insPlayer = prepare('INSERT INTO players (id, name, secret, created) VALUES (?, ?, ?, ?)')
-for (const p of players)
-  insPlayer.run(p.id, p.name, createHash('sha256').update(normalize(p.passphrase)).digest('hex'), NOW - ri(75, 95) * DAY - ri(0, 23) * HOUR)
+const insPlayer = prepare('INSERT INTO players (id, name, created) VALUES (?, ?, ?)')
+const insSession = prepare('INSERT INTO sessions (token, player_id, created) VALUES (?, ?, ?)')
+for (const p of players) {
+  const joined = NOW - ri(75, 95) * DAY - ri(0, 23) * HOUR
+  insPlayer.run(p.id, p.name, joined)
+  insSession.run(createHash('sha256').update(p.token).digest('hex'), p.id, joined)
+}
 
 // ---- statements ------------------------------------------------------------
 const q = {
@@ -102,7 +105,7 @@ const TRAY_COLORS = ['blue', 'green', 'yellow', 'orange', 'red', 'purple', 'gray
 const SHAPES = ['classic', 'classic', 'classic', 'dovetail', 'wave', 'mixed', 'jagged']
 const WARP: Record<string, number> = { classic: 0.05, wobbly: 0.1, mixed: 0.1, jagged: 0.14 }
 
-const passOut: { name: string; level: string; passphrase: string }[] = []
+const loginOut: { name: string; level: string; token: string }[] = []
 let summary: string[] = []
 
 db.exec("BEGIN")
@@ -353,8 +356,8 @@ plans.forEach((plan) => {
 
 db.exec("COMMIT")
 const LEVEL_NAMES: Record<number, string> = { 10: 'core', 4: 'regular', 1.5: 'casual', 0.4: 'rare' }
-for (const p of players) passOut.push({ name: p.name, level: LEVEL_NAMES[p.weight], passphrase: p.passphrase })
-writeFileSync(passFile, JSON.stringify(passOut, null, 1) + '\n')
+for (const p of players) loginOut.push({ name: p.name, level: LEVEL_NAMES[p.weight], token: p.token })
+writeFileSync(loginFile, JSON.stringify(loginOut, null, 1) + '\n')
 db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
 db.exec('VACUUM')
 db.close()

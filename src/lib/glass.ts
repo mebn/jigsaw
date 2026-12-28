@@ -48,7 +48,8 @@ const bucket = (v: number) => (v < 48 ? v : v < 128 ? Math.round(v / 4) * 4 : Ma
 // bend follows a quarter circle, so it is gentle at first and steep at the very edge.
 // Drawn as a PNG off the main thread, and loaded before it's handed over, so a pane never shows
 // the filter without its map.
-function lensMap(w: number, h: number, r: number, bezel: number, detail: number): Promise<string | null> {
+// The corners are circles with n 2, or squircles with n 4 (corner-shape in styles.css).
+function lensMap(w: number, h: number, r: number, n: number, bezel: number, detail: number): Promise<string | null> {
   const cw = Math.max(1, Math.round(w * detail))
   const ch = Math.max(1, Math.round(h * detail))
   const canvas = document.createElement('canvas')
@@ -71,10 +72,13 @@ function lensMap(w: number, h: number, r: number, bezel: number, detail: number)
       let nx = 0
       let ny = 0
       if (qx > 0 && qy > 0) {
-        const l = Math.hypot(qx, qy)
-        dist = r - l
-        nx = (qx / l) * Math.sign(px)
-        ny = (qy / l) * Math.sign(py)
+        const l = (qx ** n + qy ** n) ** (1 / n)
+        const gx = (qx / l) ** (n - 1)
+        const gy = (qy / l) ** (n - 1)
+        const g = Math.hypot(gx, gy)
+        dist = (r - l) / g
+        nx = (gx / g) * Math.sign(px)
+        ny = (gy / g) * Math.sign(py)
       } else if (qx > qy) {
         dist = r - qx
         nx = Math.sign(px)
@@ -179,12 +183,12 @@ export function liquidGlass() {
     wanted.delete(el)
   }
 
-  const makeLens = (key: string, w: number, h: number, r: number, bezel: number, fringe: boolean): Lens => {
+  const makeLens = (key: string, w: number, h: number, r: number, n: number, bezel: number, fringe: boolean): Lens => {
     const detail = w * h <= FRINGE_AREA ? 1 : 0.5
     const bw = bucket(w)
     const bh = bucket(h)
-    const mapKey = `${bw}x${bh}r${Math.round(r)}d${detail}`
-    const url = takeMap(mapKey, () => lensMap(bw, bh, r, bezel, detail))
+    const mapKey = `${bw}x${bh}r${Math.round(r)}n${n}d${detail}`
+    const url = takeMap(mapKey, () => lensMap(bw, bh, r, n, bezel, detail))
     const filter = document.createElementNS(SVG, 'filter')
     filter.id = `glass-${key}`
     filter.setAttribute('filterUnits', 'userSpaceOnUse')
@@ -249,15 +253,17 @@ export function liquidGlass() {
     const w = el.offsetWidth
     const h = el.offsetHeight
     if (!w || !h || !el.isConnected) return
-    const r = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, w / 2, h / 2)
+    const style = getComputedStyle(el)
+    const r = Math.min(parseFloat(style.borderTopLeftRadius) || 0, w / 2, h / 2)
+    const n = /squircle|superellipse\(2\)/.test(style.getPropertyValue('corner-top-left-shape')) ? 4 : 2
     const bezel = Math.max(4, Math.min(BEZEL, r * BEZEL_OF_RADIUS, w / 2, h / 2))
     const fringe = w * h <= FRINGE_AREA && !onBoard(el)
-    const key = `${w}x${h}r${Math.round(r)}${fringe ? 'f' : ''}`
+    const key = `${w}x${h}r${Math.round(r)}n${n}${fringe ? 'f' : ''}`
     if ((wanted.get(el) ?? worn.get(el)) === key) return
     unwear(wanted.get(el))
     let lens = lenses.get(key)
     if (!lens) {
-      lens = makeLens(key, w, h, r, bezel, fringe)
+      lens = makeLens(key, w, h, r, n, bezel, fringe)
       lenses.set(key, lens)
     }
     lens.users++

@@ -100,7 +100,7 @@ export function ipOf(req: IncomingMessage) {
 // without the marks that turn the text around them right to left.
 export const printable = (s: string) => s.replace(/[\p{Cc}‪-‮⁦-⁩]/gu, '')
 
-// Holds each address to `tries` of something in windowMs: wrong passphrases, new players, uploads.
+// Holds each address to `tries` of something in windowMs: wrong logins, new players, uploads.
 export function rateLimit(tries: number, windowMs: number) {
   const seen = new Map<string, { n: number; t: number }>()
   const fresh = (ip: string) => {

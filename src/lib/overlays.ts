@@ -28,7 +28,7 @@ export const isTyping = (e: Event) => !!(e.target as Element | null)?.closest?.(
 // Whether the window point (x, y) is on the table, not on the toolbars or the players over it.
 export function onTable(x: number, y: number) {
   const el = document.elementFromPoint(x, y)
-  return !!el?.closest('.room') && !el.closest('.float, .players, .context-menu, .split-line')
+  return !!el?.closest('.room') && !el.closest('.float, .tr, .context-menu, .split-line')
 }
 
 // A key pressed on its own: no Ctrl, Cmd or Alt, and not held down.
